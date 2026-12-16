@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="none">
+<defs>
+ <linearGradient id="rim" x1="0" x2="0.85" y1=".15" y2=".82">
+  <stop stop-color="#3921c9"/><stop offset=".23" stop-color="#8064ff"/><stop offset=".5" stop-color="#baaeff"/><stop offset=".7" stop-color="#7150ee"/><stop offset="1" stop-color="#5134db"/>
+ </linearGradient>
+ <linearGradient id="cool" x1=".95" y1=".1" x2=".14" y2=".85">
+  <stop stop-color="#4142cf"/><stop offset=".24" stop-color="#b6c5ff"/><stop offset=".45" stop-color="#7a8bff"/><stop offset=".78" stop-color="#6537e0"/><stop offset="1" stop-color="#4228cb"/>
+ </linearGradient>
+ <linearGradient id="lt"><stop stop-color="#efeeff" stop-opacity=".14"/><stop offset=".4" stop-color="#fff"/><stop offset="1" stop-color="#f3f4ff" stop-opacity=".1"/></linearGradient>
+ <radialGradient id="ball" cx=".33" cy=".21" r=".87"><stop stop-color="white"/><stop offset=".2" stop-color="#c2bfff"/><stop offset=".69" stop-color="#7551ff"/><stop offset="1" stop-color="#4229c6"/></radialGradient>
+ <g id="loop"><ellipse cx="54" cy="54" rx="46" ry="19.1" stroke="currentColor" stroke-width="8"/><ellipse cx="54" cy="53.4" rx="46.7" ry="20.3" stroke="url(#lt)" stroke-width="1.5"/></g>
+</defs>
+<g transform="rotate(42 54 54)">
+<ellipse cx="54" cy="54" rx="50" ry="21" stroke="url(#cool)" stroke-width="8.3"/>
+<ellipse cx="54" cy="53.2" rx="50.2" ry="22.1" stroke="url(#lt)" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-42 54 54)">
+<ellipse cx="54" cy="54" rx="50" ry="21" stroke="url(#rim)" stroke-width="8.3"/>
+<ellipse cx="54" cy="53.2" rx="50.2" ry="22.1" stroke="url(#lt)" stroke-width="1.5"/>
+</g>
+<path d="M16 24C16 45 58 87 83 91" stroke="url(#cool)" stroke-width="8.25" stroke-linecap="round"/>
+<path d="M16 24C16 45 58 87 83 91" stroke="url(#lt)" stroke-width="1.6" stroke-linecap="round"/>
+<circle cx="54" cy="54" r="11.4" fill="url(#ball)"/>
+</svg>
