@@ -1,0 +1,15 @@
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+.secrets*
+.DS_Store
+*.log
+*.pem
+*.key
+coverage/
+test-results/
+playwright-report/
+private/
+.local/
+.codex/
