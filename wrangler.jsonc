@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "mini-atoms",
   "main": "src/worker.js",
+  "build": { "command": "npm run build", "watch_dir": ["src", "scripts"] },
   "compatibility_date": "2026-05-01",
   "workers_dev": true,
   "preview_urls": false,
