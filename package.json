@@ -1,6 +1,6 @@
 {
   "name": "mini-atoms",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,9 +11,15 @@
     "test": "node --test test/*.test.js",
     "smoke": "node scripts/smoke.mjs",
     "check": "wrangler deploy --dry-run",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "build": "node scripts/build.mjs"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
+    "fflate": "0.8.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "sucrase": "3.35.1",
     "wrangler": "4.174.0"
   }
 }
