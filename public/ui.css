@@ -673,6 +673,20 @@ p {
   background: #e1e4ed;
   margin: 0 5px;
 }
+.download {
+  color: #5842d1;
+  background: var(--soft);
+  padding: 6px 10px;
+  margin: 0 4px;
+  gap: 5px;
+  height: 33px;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.download:hover {
+  color: #412cae;
+  background: #e3deff;
+}
 .icon.on {
   background: #edebff;
   color: #6550de;
@@ -706,11 +720,111 @@ iframe {
 .code {
   position: absolute;
   inset: 0;
-  overflow: auto;
+  overflow: hidden;
   background: #191d2c;
   color: #d2daf7;
-  padding: 24px;
   display: none;
+  container-type: inline-size;
+}
+.code ::selection {
+  background: #514e98;
+  color: #fff;
+}
+.code ::-webkit-scrollbar-thumb {
+  background: #505876;
+}
+.code nav {
+  width: clamp(164px, 22cqw, 215px);
+  flex-shrink: 0;
+  background: #161927;
+  border-right: 1px solid #31364d;
+  overflow: auto;
+  padding: 0 10px 12px;
+}
+.code nav button,
+.source-dir {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  margin: 2px 0;
+  padding: 7px 9px;
+  border-radius: 6px;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: #bbc4df;
+  font-weight: 400;
+}
+.code nav button svg {
+  color: #99a2c1;
+}
+.code nav button[data-val$='.jsx'] svg {
+  color: #74c5f3;
+}
+.code nav button[data-val$='.css'] svg {
+  color: #c9a6ff;
+}
+.code nav button[data-val$='.html'] svg {
+  color: #ecac83;
+}
+.code nav button:hover {
+  background: #292d43;
+}
+.code nav button[aria-current='true'] {
+  background: #37365b;
+  color: #fff;
+}
+.source-dir {
+  color: #d8dff5;
+}
+.source-files {
+  border-left: 1px solid #393e56;
+  margin-left: 16px;
+  padding-left: 4px;
+}
+.file-count,
+.file-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 16px;
+  min-height: 44px;
+  font-size: 0.8rem;
+  color: #bac5e5;
+  border-bottom: 1px solid #31364d;
+}
+.file-count {
+  padding: 0 8px;
+  margin-bottom: 6px;
+}
+.file-count span {
+  font-size: 0.75rem;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #2d3249;
+}
+.editor {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+.file-type {
+  font-size: 0.74rem;
+  color: #a2afcf;
+  white-space: nowrap;
+}
+#file-picker {
+  display: none;
+  min-width: 0;
+  font-size: 0.84rem;
+  background: #282e46;
+  color: #eef0ff;
+  border: 1px solid #414760;
+  padding: 6px;
+  border-radius: 6px;
+  color-scheme: dark;
 }
 .code pre {
   font:
@@ -723,6 +837,13 @@ iframe {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   counter-reset: ln;
+  padding: 16px 16px 16px 4px;
+  overflow: auto;
+  flex: 1;
+}
+.code pre:focus-visible {
+  outline: 2px solid #9582f8;
+  outline-offset: -2px;
 }
 .code pre span {
   display: block;
@@ -746,8 +867,30 @@ iframe {
 .code pre .css {
   color: #c7b5ff;
 }
+.code pre .js {
+  color: #8ce2ca;
+}
 .viewing-code .code {
-  display: block;
+  display: flex;
+}
+@container (max-width: 525px) {
+  .code nav,
+  .file-path {
+    display: none;
+  }
+  #file-picker {
+    display: block;
+  }
+  .file-bar {
+    padding: 0 10px;
+  }
+  .code pre {
+    font-size: 13px;
+    padding: 12px 10px 12px 0;
+  }
+  .code pre span {
+    padding-left: 42px;
+  }
 }
 .viewing-code .pvonly,
 .viewer:not(.viewing-code) .codeonly {
@@ -1082,6 +1225,19 @@ dialog[open] {
     padding-bottom: max(10px, env(safe-area-inset-bottom));
   }
   .bar .sep {
+    display: none;
+  }
+  .download {
+    margin: 0;
+    padding: 5px 7px;
+    font-size: 0.79rem;
+  }
+}
+@media (max-width: 425px) {
+  .download {
+    width: 32px;
+  }
+  .download span {
     display: none;
   }
 }
