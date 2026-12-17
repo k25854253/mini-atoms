@@ -1,6 +1,7 @@
 #!/bin/bash
 # macOS Bash 3.2. Only staged, explicitly listed files can leave this folder.
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")"
 die() { printf '%s\n' "$*" >&2; exit 1; }
 case "${1:-}" in
@@ -17,8 +18,8 @@ trap 'rm -rf -- "$tmp"' EXIT
 name="mini-atoms-$(node -p 'require("node:crypto").randomBytes(6).toString("hex")')"
 files=(.gitignore package.json package-lock.json wrangler.jsonc deploy.sh
        public/index.html public/ui.css public/atom.svg public/preview.js public/studio.js public/_headers
-       src/worker.js test/worker.test.js scripts/smoke.mjs)
-if [[ -f README.md ]]; then files+=(README.md); fi
+       src/worker.js test/worker.test.js test/preview.test.js scripts/smoke.mjs)
+files+=(README.md)
 mkdir -p "$tmp/source"/{public,src,test,scripts}
 for path in "${files[@]}"; do
   [[ -f "$path" && ! -L "$path" && ! -L "$(dirname "$path")" ]] || die "文件缺失或是符号链接：$path"
@@ -77,7 +78,7 @@ console.log(a.id)
 JS
 ) || die '序号无效，未部署。'
   export CLOUDFLARE_ACCOUNT_ID="$account"
-  printf '\n请在 https://dash.cloudflare.com/%s/workers/overview 核对个人账号的 Workers 方案为 Free。\n' "$account"
+  printf '\n请在 https://dash.cloudflare.com/ 核对所选个人账号的 Workers 方案为 Free。\n'
   printf '新服务 %s 的 workers.dev 地址及生成接口将公开，访客会使用你的 Workers AI 额度。\n' "$name"
   printf '脚本无法核实账单，不会开通付费服务。若不是 Free 或无法确认，请按回车取消。\n'
   read -r -p '确认个人 Free 方案并公开部署，请输入 FREE：' answer
@@ -109,7 +110,7 @@ command -v git >/dev/null && command -v gh >/dev/null ||
   die '请运行 brew install git gh，随后运行 bash deploy.sh --github-only，无需再次部署。'
 unset GH_TOKEN GITHUB_TOKEN GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
-export GH_HOST=github.com GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GH_HOST=github.com GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$tmp/gitconfig"
 if ! gh auth status --hostname github.com >/dev/null 2>&1; then
   gh auth login --hostname github.com --git-protocol https --web
 fi
