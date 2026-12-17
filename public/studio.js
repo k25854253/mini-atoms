@@ -5,10 +5,23 @@ const $ = (s) => document.querySelector(s),
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (k) => ESC[k])
 const key = 'mini.atoms.projects.v2'
-let db = [],
-  p = null,
+const storage = localStore(
+  key,
+  (items) =>
+    Array.isArray(items) &&
+    items.every(
+      (item) =>
+        typeof item?.id === 'string' &&
+        typeof item.name === 'string' &&
+        Array.isArray(item.versions) &&
+        item.versions.length > 0 &&
+        item.versions.every((v) => typeof v?.html === 'string'),
+    ),
+)
+const db = storage.value ?? []
+const appWarnings = new WeakMap()
+let p = null,
   toastClock,
-  saved = true,
   viewSize = false,
   animation,
   busy = false,
@@ -58,7 +71,7 @@ const types = {
     color: '#0c988b',
     icon: 'pulse',
     prompt:
-      '做一个 SLO 计算器。按 30 天、99.9% 可用性计算中断预算（43.2 分钟）。初始无记录，可以逐笔添加、删除中断分钟数，显示总中断和剩余预算，超额时提示。用 {minutes:[]} 保存每笔分钟数。',
+      '做一个 SLO 计算器。按 30 天、99.9% 可用性计算中断预算（43.2 分钟）。初始无记录，可以逐笔添加、删除中断分钟数，显示总中断和剩余预算，超额时提示。保存每笔中断记录。',
     tags: ['增加 99.95% 和 99.99% 的预算对比', '显示中断占比图'],
   },
   ledger: {
@@ -107,26 +120,19 @@ function toast(s) {
   clearTimeout(toastClock)
   toastClock = setTimeout(() => el.classList.remove('show'), 2900)
 }
-try {
-  db = JSON.parse(localStorage.getItem(key) || '[]')
-  if (!Array.isArray(db)) db = []
-} catch {
-  saved = false
-}
 function save() {
-  let was = saved
-  try {
-    localStorage.setItem(key, JSON.stringify(db))
-    saved = true
-  } catch {
-    saved = false
-  }
-  if (was && !saved) toast('浏览器存储不可用，本次更改仅在当前页面保留。')
-  if ($('.saved')) $('.saved').innerHTML = statusText()
+  storage.write(db)
+  showStorageStatus()
 }
-const statusText = () => (saved ? i('check', 15) + '已保存到本机' : i('info', 15) + '仅本次有效')
+function showStorageStatus() {
+  const message = [storage.error, appWarnings.get(p)].filter(Boolean).join(' ')
+  $('.storage-warning').textContent = message
+  const status = $('.saved')
+  if (status) status.innerHTML = message ? i('info', 15) + '未保存' : i('check', 15) + '已保存到本机'
+}
 function composer(home = false) {
-  return `<form class="composer" id="composer"><textarea id="prompt" rows="3" aria-label="${home ? '应用需求' : '修改需求'}" placeholder="${home ? '描述你想做的应用，比如「带分类统计的记账本」' : '继续描述你想修改的内容…'}" maxlength="800" spellcheck="false"></textarea><div class="tools"><button type="button" data-a="help" class="mode" title="使用说明">${i('cube', 16)}Workers AI ${i('info', 14)}</button><button type="submit" class="primary">${i('send', home ? 18 : 16)}${home ? '生成应用' : '发送'}</button></div></form>`
+  return `<form class="composer" id="composer"><textarea id="prompt" rows="3" aria-describedby="privacy" aria-label="${home ? '应用需求' : '修改需求'}" placeholder="${home ? '描述你想做的应用，比如「带分类统计的记账本」' : '继续描述你想修改的内容…'}" maxlength="800" spellcheck="false"></textarea><div class="tools"><button type="button" data-a="help" class="mode" title="使用说明">${i('cube', 16)}Workers AI ${i('info', 14)}</button><button type="submit" class="primary">${i('send', home ? 18 : 16)}${home ? '生成应用' : '发送'}</button></div></form>
+  <small id="privacy">${home ? '需求会发送至 Workers AI' : '修改需求和当前代码会发送至 Workers AI'}，请勿输入敏感信息。</small>`
 }
 function home() {
   p = null
@@ -135,6 +141,7 @@ function home() {
   const recent = db.slice().sort((a, b) => b.t - a.t)[0]
   app.innerHTML = `<main class="landing"><canvas id="silk" aria-hidden="true"></canvas>
   <header class="head">${brand}<div class="flex"><button class="ghost" data-a="help" aria-label="使用说明">${i('help')}<span class="hide-sm">使用说明</span></button><button class="outline" data-a="projects">${i('history')}项目历史</button></div></header>
+  <div class="storage-warning" role="alert"></div>
   <section class="start"><div class="orb"><img src="atom.svg" alt=""></div>
    <h1>今天想做点<span>什么应用？</span></h1>
    <p>一句话生成可用的小工具，边用边改，随时回到上一版。</p>
@@ -145,9 +152,10 @@ function home() {
          `<button class="quick" data-a="quick" data-val="${k}" title="${v.prompt}"><span style="color:${v.color}">${i(v.icon, 19)}</span>${v.name}</button>`,
      )
      .join('')}</div>
-   <div class="hint" role="status">${saved ? '点击示例填入需求，也可以自由描述无需联网的单页应用' : '当前浏览器无法持久保存项目，刷新后将丢失数据'}</div>
+   <div class="hint" role="status">点击示例填入需求，或描述你想要的单页工具。</div>
    ${recent ? `<button class="continue" data-a="open" data-val="${esc(recent.id)}">${i('folder', 17)}<span class="truncate">继续上次的项目 · ${esc(recent.name)}</span></button>` : ''}
   </section></main>`
+  showStorageStatus()
   drawSilk()
 }
 function drawSilk() {
@@ -263,8 +271,9 @@ function studio() {
   document.title = p.name + ' · Mini Atoms'
   app.innerHTML = `<main class="studio"><header class="head">
  <div class="flex">${brand}<span class="slash">/</span><button data-a="rename" title="重命名项目" class="pname"><span class="truncate">${esc(p.name)}</span>${i('edit', 15)}</button></div>
- <div class="flex"><span class="saved">${statusText()}</span>
+ <div class="flex"><span class="saved"></span>
  <button class="ghost" aria-label="项目历史" data-a="projects">${i('history')}<span>项目历史</span></button><button class="primary" data-a="home">${i('plus')}新建项目</button></div></header>
+ <div class="storage-warning" role="alert"></div>
  <div class="mobtabs"><button data-a="talk">${i('chat', 17)}对话修改</button><button class="on" data-a="show">${i('cube', 17)}应用</button></div>
  <section class="work"><aside class="chat"><div class="chathead">${i('chat')}构建对话<div class="right">${icon('help', 'help', '使用说明')}</div></div>
  <div class="feed"></div><div class="chatbottom"><div class="hint" role="status"></div><div class="sugs">${suggestions()}</div>${composer()}</div></aside>
@@ -279,6 +288,7 @@ function studio() {
  <div id="preview" class="preview-host"></div>
  <div class="code"><pre></pre></div></div></section></section></main>`
 
+  showStorageStatus()
   feed()
 }
 function scrollChat() {
@@ -414,13 +424,25 @@ function route() {
   mountPreview()
 }
 function testPage(owner, html) {
-  return stage($('#preview'), html, owner.data, (data) => {
-    if (owner === p) {
-      owner.data = data
-      owner.t = Date.now()
-      save()
-    }
-  })
+  return stage(
+    $('#preview'),
+    html,
+    owner.data,
+    (data) => {
+      if (owner === p) {
+        appWarnings.delete(owner)
+        owner.data = data
+        owner.t = Date.now()
+        save()
+      }
+    },
+    (message) => {
+      if (owner === p) {
+        appWarnings.set(owner, message)
+        showStorageStatus()
+      }
+    },
+  )
 }
 async function mountPreview() {
   const session = epoch
@@ -624,7 +646,7 @@ document.addEventListener('click', (e) => {
     case 'confirmRestore':
       dialog(
         '恢复到 V' + (Number(val) + 1) + '？',
-        `<p>${esc(p.versions[+val].prompt)}</p><p>会生成 V${p.versions.length + 1}，并保留当前记录和所有历史版本。</p><button class="primary big" data-a="restore" data-val="${Number(val)}">确认恢复</button>`,
+        `<p>${esc(p.versions[+val].prompt)}</p><p>会生成 V${p.versions.length + 1}，继续使用当前数据，保留所有历史版本。</p><button class="primary big" data-a="restore" data-val="${Number(val)}">确认恢复</button>`,
       )
       break
     case 'restore':
