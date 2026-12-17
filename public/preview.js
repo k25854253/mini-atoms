@@ -2,16 +2,63 @@
 // snapshot and a private channel. A generated page cannot choose a storage key.
 const previewHosts = new WeakMap()
 
+// Keep the last successful read/write for a best-effort stale-tab check.
+// Never replace an unreadable entry with a fresh empty project.
+function localStore(key, valid = () => true) {
+  let raw,
+    blocked = ''
+  const store = { value: null, error: '', write }
+  try {
+    raw = localStorage.getItem(key)
+  } catch {
+    blocked = '浏览器无法访问本机存储，更改仅在当前页面保留。'
+  }
+  if (raw != null) {
+    try {
+      const value = JSON.parse(raw)
+      if (!valid(value)) throw new Error()
+      store.value = value
+    } catch {
+      blocked = '无法读取已有数据，已暂停保存以保护原记录。'
+    }
+  }
+  store.error = blocked
+  function write(value) {
+    if (blocked) return
+    try {
+      const next = JSON.stringify(value)
+      if (localStorage.getItem(key) !== raw) {
+        blocked = store.error = '本机数据已在其他页面更改，已暂停保存。请先备份当前更改，再刷新页面。'
+        return
+      }
+      localStorage.setItem(key, next)
+      raw = next
+      store.error = ''
+    } catch {
+      store.error = '未能保存到本机，当前更改可能丢失。请检查浏览器权限和存储空间。'
+    }
+  }
+  return store
+}
+
 function previewBoot(token, raw) {
   const channel = new MessageChannel()
   const send = channel.port1.postMessage.bind(channel.port1)
   parent.postMessage(token, '*', [channel.port2])
   document.currentScript.remove()
   let ready = false
+  const hasSnapshot = raw != null && raw !== 'null'
   window.loadState = (fallback) => (raw === undefined ? fallback : (JSON.parse(raw) ?? fallback))
   window.saveState = (value) => {
-    const data = JSON.stringify(value)
-    if (data === undefined || data.length > 400000) throw new Error('应用数据过大或格式不正确')
+    if (!ready && hasSnapshot) return
+    let data
+    try {
+      data = JSON.stringify(value)
+      if (data === undefined || data.length > 400000) throw new Error()
+    } catch {
+      send({ type: 'saveError' })
+      return
+    }
     raw = data
     send({ type: 'save', data })
   }
@@ -35,7 +82,7 @@ function previewBoot(token, raw) {
   )
 }
 
-function stage(host, html, snapshot, onSave) {
+function stage(host, html, snapshot, onSave, onSaveError) {
   return new Promise((resolve, reject) => {
     const state = previewHosts.get(host) || {}
     previewHosts.set(host, state)
@@ -92,6 +139,11 @@ function stage(host, html, snapshot, onSave) {
       if (data.type === 'save' && typeof data.data === 'string' && data.data.length <= 400000) {
         if (committed) persist(data.data)
         else if (snapshot == null) pending = data.data // Never replace prior records during startup.
+      } else if (data.type === 'saveError') {
+        const warning = '应用数据过大或格式不正确，当前更改未保存。'
+        if (!committed) return cancel(warning)
+        state.cancel?.('原应用有未保存的数据，请检查后重试。')
+        onSaveError?.(warning)
       } else if (data.type === 'error') {
         cancel('应用启动时发生错误或未显示内容，请重试。')
       } else if (data.type === 'ready' && !committed) {
@@ -141,7 +193,7 @@ function closePreview(host) {
 // Export a trusted outer shell, never the generated code as a top-level page.
 function exportPage(html, key) {
   const args = JSON.stringify([html, 'mini-atoms:' + key]).replace(/</g, '\\u003c')
-  const runtime = [previewBoot, stage].map((fn) => fn.toString()).join('\n')
+  const runtime = [localStore, previewBoot, stage].map((fn) => fn.toString()).join('\n')
   return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src 'self' about:; base-uri 'none'; form-action 'none'">
@@ -152,11 +204,12 @@ const previewHosts = new WeakMap();
 ${runtime}
 const [source, key] = ${args};
 const note = document.querySelector('aside');
-let initial = null;
-function warn(){ note.textContent = '浏览器未允许保存到本机，刷新后记录可能丢失。'; }
-try { initial = JSON.parse(localStorage.getItem(key)); } catch { warn(); }
-stage(document.querySelector('main'), source, initial, value => {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { warn(); }
-}).catch(e => { note.textContent = e.message; });
+const storage = localStore(key);
+function warn(message = '') { note.textContent = [storage.error, message].filter(Boolean).join(' '); }
+warn();
+stage(document.querySelector('main'), source, storage.value, value => {
+  storage.write(value);
+  warn();
+}, warn).catch(e => warn(e.message));
 <\/script></body></html>`
 }
