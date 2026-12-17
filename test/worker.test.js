@@ -48,6 +48,24 @@ test('health reports bindings only; unknown routes and wrong methods do not invo
   assert.equal(calls.length, 0)
 })
 
+test('readiness fails closed for missing configuration without spending model quota', async () => {
+  for (const missing of [
+    { AI: {} },
+    { MODEL: '  ' },
+    { PER_IP: null },
+    { PER_SITE: {} },
+    { GENERATION_ENABLED: 'false' },
+  ]) {
+    const { env, calls, invoke } = api([], missing)
+    const health = await worker.fetch(new Request('https://unit.test/api/health'), env)
+    assert.equal(health.status, 503)
+    assert.equal(health.headers.get('Cache-Control'), 'no-store')
+    assert.equal((await health.json()).ok, false)
+    assert.equal((await invoke()).status, 503)
+    assert.equal(calls.length, 0)
+  }
+})
+
 test('accepts complete HTML and strips model fences', () => {
   assert.equal(checkDocument(documentText).html, documentText)
   assert.equal(checkDocument('\x60\x60\x60html\n' + documentText + '\n\x60\x60\x60').html, documentText)
