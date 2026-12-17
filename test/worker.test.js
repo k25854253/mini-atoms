@@ -262,3 +262,21 @@ test('timeout limits waiting and prevents a retry after the deadline', async (t)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(calls.length, 1)
 })
+
+test('normalizes missing hook imports within the module that uses them', () => {
+  const { files } = checkProject(
+    answer.replace('return <output>', 'const label = useMemo(() => count, [count]); return <output>'),
+  )
+  assert.match(files['src/Panel.jsx'], /import { useMemo } from 'react'/)
+  assert.doesNotMatch(files['src/App.jsx'], /useMemo/)
+})
+
+test('a failed retry exposes only an actionable category, never rejected source', async () => {
+  const invalid = answer.replace('加一', 'localStorage test-marker')
+  const { invoke } = api([invalid, invalid])
+  const response = await invoke()
+  assert.equal(response.status, 422)
+  const message = (await response.json()).error
+  assert.match(message, /不支持的浏览器功能/)
+  assert.doesNotMatch(message, /test-marker|localStorage/)
+})
