@@ -272,6 +272,18 @@ p {
   color: #9195a9;
   opacity: 1;
 }
+#privacy {
+  display: block;
+  margin-top: 12px;
+  color: #686d83;
+  font-size: 0.805rem;
+  text-align: center;
+  text-wrap: balance;
+}
+.chatbottom #privacy {
+  margin-top: 7px;
+  font-size: 0.76rem;
+}
 .composer:focus-within {
   box-shadow:
     0 4px 13px #5a3bbb10,
@@ -435,6 +447,20 @@ p {
   align-items: center;
   gap: 6px;
   margin-right: 11px;
+}
+.storage-warning:not(:empty) {
+  padding: 8px 14px;
+  font-size: 0.855rem;
+  text-align: center;
+  text-wrap: balance;
+  background: #fff4dc;
+  color: #874914;
+  border-bottom: 1px solid #f7e3c4;
+}
+.full .storage-warning:not(:empty) {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 11;
 }
 .work {
   display: grid;
