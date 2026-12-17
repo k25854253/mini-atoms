@@ -15,12 +15,13 @@ const storage = localStore(
         typeof item.name === 'string' &&
         Array.isArray(item.versions) &&
         item.versions.length > 0 &&
-        item.versions.every((v) => typeof v?.html === 'string'),
+        item.versions.every((v) => typeof v?.html === 'string' || MiniProject.isProject(v?.files)),
     ),
 )
 const db = storage.value ?? []
 const appWarnings = new WeakMap()
 let p = null,
+  selectedFile = '',
   toastClock,
   viewSize = false,
   animation,
@@ -144,7 +145,7 @@ function home() {
   <div class="storage-warning" role="alert"></div>
   <section class="start"><div class="orb"><img src="atom.svg" alt=""></div>
    <h1>今天想做点<span>什么应用？</span></h1>
-   <p>一句话生成可用的小工具，边用边改，随时回到上一版。</p>
+   <p>一句话生成 React + Vite 多文件项目，在线试用、对话修改、下载源码。</p>
    ${composer(true)}
    <div class="quicklist">${Object.entries(types)
      .map(
@@ -249,8 +250,15 @@ function suggestions() {
     )
     .join('')
 }
-function source() {
-  return last()?.html || ''
+function sources() {
+  return last().files || { 'index.html': last().html }
+}
+function updateDownload() {
+  const button = $('[data-a="download"]')
+  const project = !!last()?.files
+  button.title = project ? '下载完整项目 ZIP' : '下载独立 HTML'
+  button.setAttribute('aria-label', button.title)
+  button.innerHTML = i('download', 17) + '<span>' + (project ? '下载 ZIP' : '下载 HTML') + '</span>'
 }
 function feed() {
   const v = p.versions.length
@@ -264,6 +272,7 @@ function feed() {
   $('.feed').innerHTML = rows
   $('.bar .version').textContent = 'V' + v
   $('.pname span').textContent = p.name
+  updateDownload()
   scrollChat()
 }
 function studio() {
@@ -281,12 +290,14 @@ function studio() {
  <div class="tabgroup"><button class="on" data-a="preview">${i('eye', 17)}预览</button><button data-a="code">${i('code', 17)}代码</button></div>
  <div class="flex end">
  ${icon('refresh', 'refresh', '刷新应用', 'pvonly')}${icon('phone', 'phone', '手机预览', 'mobilehide pvonly' + (viewSize ? ' on' : ''))}
- ${icon('copy', 'copy', '复制代码', 'codeonly')}<span class="sep"></span>
+ ${icon('copy', 'copy', '复制当前文件', 'codeonly')}<span class="sep"></span>
  <button class="ghost" data-a="versions" aria-label="版本历史" title="版本历史">${i('history', 17)}<span class="hist-label">版本历史</span><span class="version">V${v}</span></button>
- ${icon('download', 'download', '下载独立 HTML') + icon('full', 'full', '全屏预览')}</div>
+ <button class="download" data-a="download"></button>${icon('full', 'full', '全屏预览')}</div>
  </div><div class="stage${viewSize ? ' phone' : ''}">
  <div id="preview" class="preview-host"></div>
- <div class="code"><pre></pre></div></div></section></section></main>`
+ <div class="code"><nav aria-label="项目文件"></nav><section class="editor">
+ <div class="file-bar"><span class="file-path"></span><select id="file-picker" aria-label="选择项目文件"></select><span class="file-type"></span></div>
+ <pre tabindex="0" aria-label="文件内容"></pre></section></div></div></section></section></main>`
 
   showStorageStatus()
   feed()
@@ -335,22 +346,65 @@ function help() {
     `<p>输入一个需求，或点击示例后按「生成应用」。适合计算器、记录表和小看板等单页工具，暂不支持外部数据、登录和服务器端功能。</p>
  <p>试试 SLO 计算器，添加 12 和 18 分钟两笔中断，刷新页面。追加「增加 99.95% 和 99.99% 的预算对比」，再从版本历史恢复 V1。</p>
  <p>生成时会把需求和当前代码发送给 Workers AI。请勿输入敏感信息。启动检查只能发现部分问题，请确认计算结果。</p>
- <p>项目和记录保存在此浏览器，清除站点数据后会丢失。下载 HTML 不包含当前记录。按 Enter 发送，Shift + Enter 换行。</p>`,
+ <p>切到「代码」即可按文件浏览或复制源码。点击「下载 ZIP」获得完整 React + Vite 项目。解压后检查源码，再运行 <code>npm install</code> 和 <code>npm run dev</code>。旧版 HTML 项目可继续使用，首次修改将生成多文件版本。</p>
+ <p>项目和记录保存在此浏览器，清除站点数据后会丢失。下载内容不包含当前记录。按 Enter 发送，Shift + Enter 换行。</p>`,
   )
 }
+function displayFile(path) {
+  const files = sources()
+  if (!Object.hasOwn(files, path)) return
+  selectedFile = path
+  for (const b of document.querySelectorAll('.code nav button'))
+    b.setAttribute('aria-current', String(b.dataset.val === path))
+  $('#file-picker').value = path
+  $('.file-path').textContent = path
+  const code = files[path].trimEnd().split('\n')
+  $('.file-type').textContent = path.split('.').at(-1).toUpperCase() + ' · ' + code.length + ' 行'
+  const pre = $('.code pre')
+  pre.innerHTML = code
+    .map((line) => {
+      const cls = /^\s*(import|export|const|let|function)\b/.test(line)
+        ? 'js'
+        : /^\s*</.test(line)
+          ? 'html'
+          : /^\s*[.@#]/.test(line)
+            ? 'css'
+            : ''
+      return `<span class="${cls}">${esc(line)}</span>`
+    })
+    .join('')
+  pre.scrollTop = 0
+  pre.scrollLeft = 0
+}
+function showFiles() {
+  const paths = Object.keys(sources()).sort()
+  const src = paths.filter((path) => path.startsWith('src/'))
+  const root = paths.filter((path) => !path.startsWith('src/'))
+  const fileButton = (path) => {
+    const name = path.replace(/^src\//, '')
+    return `<button data-a="file" data-val="${esc(path)}" title="${esc(path)}">${i('file', 15)}<span class="truncate">${esc(name)}</span></button>`
+  }
+  $('.code nav').innerHTML =
+    `<div class="file-count">项目文件 <span>${paths.length}</span></div>` +
+    (src.length
+      ? `<div class="source-dir">${i('folder', 16)} src</div><div class="source-files">${src.map(fileButton).join('')}</div>`
+      : '') +
+    root.map(fileButton).join('')
+  $('#file-picker').innerHTML = [...src, ...root]
+    .map((path) => `<option value="${esc(path)}">${esc(path)}</option>`)
+    .join('')
+  displayFile(
+    paths.includes(selectedFile) ? selectedFile : src.includes('src/App.jsx') ? 'src/App.jsx' : paths[0],
+  )
+}
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'file-picker') displayFile(e.target.value)
+})
 function viewCode(on) {
   $('.viewer').classList.toggle('viewing-code', on)
   $('.tabgroup [data-a="preview"]').classList.toggle('on', !on)
   $('.tabgroup [data-a="code"]').classList.toggle('on', on)
-  if (on) {
-    const code = source().split('\n')
-    $('.code pre').innerHTML = code
-      .map(
-        (l) =>
-          `<span class="${l.trim().startsWith('<') ? 'html' : l.trim().startsWith('.') ? 'css' : ''}">${esc(l)}</span>`,
-      )
-      .join('')
-  }
+  if (on) showFiles()
 }
 function mobileChat(on) {
   $('.work').classList.toggle('talk', on)
@@ -366,31 +420,43 @@ function toggleFull() {
   b.setAttribute('aria-label', b.title)
 }
 function doDownload() {
-  const content = exportPage(source(), p.id)
-  const url = URL.createObjectURL(new Blob([content], { type: 'text/html;charset=utf-8' }))
+  const { files, html } = last()
+  let url
+  try {
+    const content = files
+      ? MiniProject.zip(files)
+      : new Blob([exportPage(html, p.id)], { type: 'text/html;charset=utf-8' })
+    url = URL.createObjectURL(content)
+  } catch (e) {
+    toast(e.message || '项目导出失败，请重试。')
+    return
+  }
   const a = document.createElement('a')
   a.href = url
-  a.download = p.name.replace(/[\\/:*?"<>|]/g, '-') + '-v' + p.versions.length + '.html'
+  a.download =
+    p.name.replace(/[\\/:*?"<>|]/g, '-') + '-v' + p.versions.length + (files ? '.zip' : '.html')
   document.body.appendChild(a)
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 4000)
-  toast('已导出独立 HTML，不含当前记录。')
+  toast(files ? '已导出完整项目 ZIP，不含当前记录。' : '已导出独立 HTML，不含当前记录。')
 }
 async function copy() {
+  const content = sources()[selectedFile]
+  const done = '已复制 ' + selectedFile
   try {
-    await navigator.clipboard.writeText(source())
-    toast('已复制源代码，独立运行请使用下载按钮')
+    await navigator.clipboard.writeText(content)
+    toast(done)
   } catch {
     const a = document.createElement('textarea')
-    a.value = source()
+    a.value = content
     a.style.position = 'fixed'
     a.style.top = '-8000px'
     document.body.append(a)
     a.select()
     const ok = document.execCommand('copy')
     a.remove()
-    toast(ok ? '已复制源代码，独立运行请使用下载按钮' : '无法访问剪贴板，请使用下载按钮。')
+    toast(ok ? done : '无法访问剪贴板，请使用下载按钮。')
   }
 }
 
@@ -402,12 +468,13 @@ function notice(message, error = false) {
 }
 function lock(on) {
   busy = on
-  document.querySelectorAll('#app button,#prompt').forEach((el) => (el.disabled = on))
+  document.querySelectorAll('#app button,#prompt,#file-picker').forEach((el) => (el.disabled = on))
   $('#composer').setAttribute('aria-busy', String(on))
   if (!on) $('.hint')?.classList.remove('waiting')
 }
 function route() {
   epoch++
+  selectedFile = ''
   request?.abort()
   request = null
   if ($('#preview')) closePreview($('#preview'))
@@ -423,7 +490,12 @@ function route() {
   studio()
   mountPreview()
 }
-function testPage(owner, html) {
+async function testPage(owner, version) {
+  const session = epoch
+  if (version.files) notice('正在编译 React 项目…')
+  const html = version.files ? await MiniProject.preview(version.files) : version.html
+  if (session !== epoch || owner !== p) return
+  notice('正在检查应用能否启动…')
   return stage(
     $('#preview'),
     html,
@@ -450,7 +522,7 @@ async function mountPreview() {
   notice('正在启动应用…')
   if ($('.run')) $('.run').textContent = '载入中'
   try {
-    await testPage(p, source())
+    await testPage(p, last())
     if (session !== epoch) return
     notice('')
     $('.run').textContent = '运行中'
@@ -463,7 +535,7 @@ async function mountPreview() {
     if (session === epoch) lock(false)
   }
 }
-async function generate(prompt, baseHtml) {
+async function generate(prompt, previous) {
   const controller = new AbortController()
   request = controller
   const timer = setTimeout(() => controller.abort(), 85000)
@@ -471,11 +543,12 @@ async function generate(prompt, baseHtml) {
     const res = await fetch('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, baseHtml }),
+      body: JSON.stringify({ prompt, baseFiles: previous?.files, baseHtml: previous?.html }),
       signal: controller.signal,
     })
     const result = await res.json().catch(() => ({}))
-    if (!res.ok || !result.html) throw new Error(result.error || '生成服务连接失败，请稍后重试。')
+    if (!res.ok || !MiniProject.isProject(result.files))
+      throw new Error(result.error || '未收到完整项目，请刷新后重试。')
     return result
   } catch (e) {
     if (controller.signal.aborted) throw new Error('生成超时，请简化需求后重试。')
@@ -492,22 +565,17 @@ async function commitVersion(prompt, restoreIndex) {
     first = !p,
     restoring = restoreIndex !== undefined
   lock(true)
-  notice(restoring ? '正在检查历史版本…' : 'Workers AI 正在生成代码，请稍候…')
+  notice(restoring ? '正在检查历史版本…' : 'Workers AI 正在生成 React 项目，可能需要几十秒…')
   try {
-    const result = restoring
-      ? { html: p.versions[restoreIndex].html }
-      : await generate(prompt, first ? '' : source())
+    const result = restoring ? p.versions[restoreIndex] : await generate(prompt, first ? null : last())
     if (session !== epoch) return
-    const { html, attempts } = result
+    const { files, html, attempts } = result
+    const version = files ? { files } : { html }
     if (first) {
       const kind = Object.keys(types).find((k) => types[k].prompt === prompt) || 'custom'
-      const title = html
-        .match(/<title\b[^>]*>([^<]{1,120})<\/title>/i)?.[1]
-        ?.trim()
-        .slice(0, 45)
       p = {
         id: uid(),
-        name: types[kind]?.name || title || prompt.slice(0, 26),
+        name: types[kind]?.name || prompt.slice(0, 26),
         kind,
         data: null,
         versions: [],
@@ -515,15 +583,14 @@ async function commitVersion(prompt, restoreIndex) {
       studio()
       lock(true)
     }
-    notice('正在检查应用能否启动…')
-    await testPage(p, html)
+    await testPage(p, version)
     if (session !== epoch) return
     const summary = restoring
       ? '已恢复 V' + (restoreIndex + 1) + ' 的代码，继续使用当前数据。'
-      : (attempts === 2 ? '重新生成后通过启动检查。' : '已通过启动检查。') +
-        (first ? '试用后，可以继续提出修改。' : '请检查修改效果。')
+      : (attempts === 2 ? '重试成功。' : '') +
+        `React + Vite 项目已通过启动检查。切到「代码」查看 ${Object.keys(files).length} 个文件。`
     p.t = Date.now()
-    p.versions.push({ html, prompt, summary, t: p.t })
+    p.versions.push({ ...version, prompt, summary, t: p.t })
     if (first) {
       db.push(p)
       history.pushState(null, '', '#p/' + p.id)
@@ -678,6 +745,9 @@ document.addEventListener('click', (e) => {
       break
     case 'code':
       viewCode(true)
+      break
+    case 'file':
+      displayFile(val)
       break
     case 'preview':
       viewCode(false)
