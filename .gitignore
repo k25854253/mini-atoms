@@ -1,15 +1,34 @@
+# Dependencies, builds and test reports
 node_modules/
 .wrangler/
-.dev.vars*
-.env*
-.secrets*
-.DS_Store
-*.log
-*.pem
-*.key
+dist/
 coverage/
 test-results/
 playwright-report/
+*.log
+
+# Local settings, credentials and exports
+.env
+.env.*
+.dev.vars*
+.secrets*
+.npmrc
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.tfstate*
+*credentials*.json
+*service-account*.json
 private/
 .local/
+*.zip
+*.tar.gz
+
+# Editor and OS metadata
+.DS_Store
+.vscode/
+.idea/
 .codex/
