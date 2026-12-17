@@ -123,12 +123,22 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url)
     const enabled = env.GENERATION_ENABLED === 'true'
-    if (url.pathname === '/api/health' && request.method === 'GET')
-      return response({ ok: true, enabled, binding: !!env.AI })
+    const binding = typeof env.AI?.run === 'function'
+    const configured =
+      binding &&
+      typeof env.MODEL === 'string' &&
+      env.MODEL.trim().length > 0 &&
+      typeof env.PER_IP?.limit === 'function' &&
+      typeof env.PER_SITE?.limit === 'function'
+    // Report readiness without spending inference quota or exposing account configuration.
+    if (url.pathname === '/api/health' && request.method === 'GET') {
+      const ok = enabled && configured
+      return response({ ok, enabled, binding }, ok ? 200 : 503)
+    }
     if (url.pathname !== '/api/generate') return fail('未找到路径', 404)
     if (request.method !== 'POST') return fail('请使用 POST', 405, { Allow: 'POST' })
     if (!enabled) return fail('生成服务暂时关闭。', 503)
-    if (!env.AI || !env.MODEL) return fail('模型服务尚未配置。', 503)
+    if (!configured) return fail('生成服务尚未配置完成。', 503)
     const origin = request.headers.get('Origin')
     if (origin && origin !== url.origin) return fail('请在本站提交。', 403)
     if (!/^application\/json\s*(?:;|$)/i.test(request.headers.get('Content-Type') || ''))
