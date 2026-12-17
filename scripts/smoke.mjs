@@ -1,5 +1,5 @@
 // --health never invokes the model. The default generation test consumes AI quota.
-import { checkDocument } from '../src/worker.js'
+import { isProject } from '../src/project.js'
 import { setTimeout as wait } from 'node:timers/promises'
 const health = process.argv[2] === '--health'
 const base = process.argv[health ? 3 : 2] || 'http://localhost:8787'
@@ -34,12 +34,12 @@ if (health) {
     signal: AbortSignal.timeout(85000),
   }).catch(() => null)
   const data = await r?.json().catch(() => null)
-  if (!r?.ok || !checkDocument(data?.html).html || ![1, 2].includes(data?.attempts)) {
+  if (!r?.ok || !isProject(data?.files) || ![1, 2].includes(data?.attempts)) {
     console.error('生成检查未通过。', r?.status ?? '网络不可用或请求超时', data?.error || '')
     process.exitCode = 1
   } else {
-    console.log('生成接口与 HTML 结构检查通过。交互与保存仍需在浏览器中测试。', {
-      chars: data.html.length,
+    console.log('生成接口与 React 多文件工程结构检查通过。交互与保存仍需在浏览器中测试。', {
+      files: Object.keys(data.files),
       attempts: data.attempts,
       elapsedMs: data.elapsedMs,
     })

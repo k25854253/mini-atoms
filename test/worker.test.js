@@ -1,16 +1,32 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import worker, { checkDocument } from '../src/worker.js'
+import worker, { checkProject } from '../src/worker.js'
+import { isProject } from '../src/project.js'
 
-const documentText = `<!doctype html><html lang="zh-CN"><head><title>计数</title></head>
-<body><button onclick="inc()">加一</button><output id="n"></output><script>
-const state=window.loadState({count:0});const show=function(){ document.getElementById('n').textContent=state.count };
-function inc(){state.count++; window.saveState(state);show()}show();
-</script></body></html>`
+const legacy = '<!doctype html><html><body><button>计数</button></body></html>'
+const answer = `@@file src/App.jsx
+import React, { useState } from 'react'
+import Panel from './Panel.jsx'
+export default function App() {
+  const [data,setData] = useState(() => window.loadState({count:0}))
+  function inc(){
+    const next = { ...data, count:data.count+1 }
+    setData(next)
+    window.saveState(next)
+  }
+  return <main><button onClick={inc}>加一</button><Panel count={data.count}/></main>
+}
+@@file src/Panel.jsx
+import React from 'react'
+export default function Panel({ count }) {
+  return <output>总计 {count}</output>
+}
+@@file src/styles.css
+main { color: #225; }`
 const allow = { limit: async () => ({ success: true }) }
 const deny = { limit: async () => ({ success: false }) }
 
-function api(results = [documentText], overrides = {}) {
+function api(results = [answer], overrides = {}) {
   const calls = []
   const env = {
     PER_IP: allow,
@@ -66,26 +82,55 @@ test('readiness fails closed for missing configuration without spending model qu
   }
 })
 
-test('accepts complete HTML and strips model fences', () => {
-  assert.equal(checkDocument(documentText).html, documentText)
-  assert.equal(checkDocument('\x60\x60\x60html\n' + documentText + '\n\x60\x60\x60').html, documentText)
+test('generates linked React modules, stylesheet and trusted Vite scaffold', () => {
+  const { files } = checkProject(answer)
+  assert.ok(isProject(files))
+  assert.match(files['src/App.jsx'], /import Panel from '\.\/Panel\.jsx'/)
+  assert.match(files['src/Panel.jsx'], /总计/)
+  assert.match(files['src/styles.css'], /#225/)
+  assert.ok(files['src/main.jsx'] && files['index.html'])
+  assert.equal(JSON.parse(files['package.json']).scripts.build, 'vite build')
 })
 
-test('rejects incomplete HTML, oversized and missing state calls', () => {
-  for (const doc of [
-    '<html>',
-    ' ',
+test('normalizes path variants, named-only React imports and model fences', () => {
+  const fenced = answer
+    .replace('import React, { useState }', 'import { useState }')
+    .replace(
+      "import Panel from './Panel.jsx'",
+      "import Panel from './Panel'; import './styles.css'",
+    )
+    .replace('@@file src/App.jsx', '// src/App.jsx\n\x60\x60\x60jsx')
+    .replace('@@file src/Panel.jsx', '\x60\x60\x60\n@@file src/Panel.jsx')
+    .replace('@@file src/styles.css', '/* src/styles.css */')
+  const { files } = checkProject(fenced)
+  assert.ok(isProject(files))
+  assert.match(files['src/App.jsx'], /import React from 'react'/)
+  assert.match(files['src/App.jsx'], /import Panel from '\.\/Panel\.jsx'/)
+  assert.doesNotMatch(files['src/App.jsx'], /styles\.css/)
+})
+
+test('rejects HTML-only output, missing or duplicate files, traversal, truncation and unlinked modules', () => {
+  for (const text of [
+    legacy,
+    '',
     null,
-    documentText.replace('加一', '字'.repeat(11000)),
-    documentText.replace('window.saveState(state)', ''),
-    documentText.replace('window.loadState', 'mock'),
-    documentText.replace('const state', 'window.saveState = () => {}; const state'),
-  ]) {
-    assert.ok(checkDocument(doc).issue)
-  }
+    answer.slice(0, -1),
+    answer.replace('加一', '字'.repeat(11000)),
+    answer.replace('@@file src/Panel.jsx', ''),
+    answer.replace('src/styles.css', '../../styles.css'),
+    answer + '\n@@file package.json\n{}',
+    answer + '\n@@file src/App.jsx\n{}',
+    answer.replace('export default function Panel', 'function Panel'),
+    answer.replace('<Panel count={data.count}/>', ''),
+    answer.replace('onClick', 'noHandlers'),
+    answer.replace('window.saveState(next)', ''),
+    answer.replace('window.loadState', 'mock'),
+    answer.replace('const next', 'window.saveState = () => {}; const next'),
+  ])
+    assert.ok(checkProject(text).issue)
 })
 
-test('rejects common resource, messaging, storage and navigation dependencies', () => {
+test('rejects common import, network, messaging, storage and navigation dependencies', () => {
   for (const code of [
     '<iframe></iframe>',
     '<script src="a.js"></script>',
@@ -101,34 +146,56 @@ test('rejects common resource, messaging, storage and navigation dependencies', 
     'fetch("/api")',
     'navigator.clipboard',
     'new Function()',
-  ]) {
-    assert.ok(checkDocument(documentText.replace('加一', code)).issue, code)
-  }
+    'while (true) {}',
+    "import('react')",
+    "import Chart from 'chart.js'",
+    "export * from './other.js'",
+    '<div dangerouslySetInnerHTML={{ __html: data }} />',
+    "require('./path')",
+  ])
+    assert.ok(checkProject(answer.replace('加一', code)).issue, code)
+  assert.ok(checkProject(answer.replace('#225', 'url(https://unit.test)')).issue)
 })
 
-test('edits send source and prompt only, preserving the response contract', async () => {
+test('edits send only the three editable sources and prompt, not live records', async () => {
   const { invoke, calls } = api()
-  const r = await invoke({ prompt: '  换标题   ', baseHtml: documentText, unrelated: 'private' })
+  const { files } = checkProject(answer)
+  const r = await invoke({ prompt: '  换标题   ', baseFiles: files, data: { secret: 'private' } })
   assert.equal(r.status, 200)
   const json = await r.json()
-  assert.equal(json.html, documentText)
+  assert.deepEqual(json.files, files)
+  assert.equal(json.html, undefined)
   assert.equal(json.attempts, 1)
   assert.equal(typeof json.elapsedMs, 'number')
   assert.deepEqual(JSON.parse(calls[0].messages[1].content), {
     request: '换标题',
-    previousHtml: documentText,
+    previousFiles: {
+      'src/App.jsx': files['src/App.jsx'],
+      'src/Panel.jsx': files['src/Panel.jsx'],
+      'src/styles.css': files['src/styles.css'],
+    },
+  })
+})
+
+test('legacy edits accept single HTML as context but always return multi-file projects', async () => {
+  const { invoke, calls } = api()
+  const r = await invoke({ prompt: '迁移', baseHtml: legacy, data: 'private' })
+  assert.ok(isProject((await r.json()).files))
+  assert.deepEqual(JSON.parse(calls[0].messages[1].content), {
+    request: '迁移',
+    previousHtml: legacy,
   })
 })
 
 test('only structural failure retries once, and invalid results never replace the application', async () => {
-  const repaired = api(['broken', documentText])
+  const repaired = api(['broken', answer])
   const r = await repaired.invoke()
   assert.equal((await r.json()).attempts, 2)
   assert.match(repaired.calls[1].messages[0].content, /Correction/)
-  const failed = api(['broken', 'invalid', documentText])
+  const failed = api(['broken', 'invalid', answer])
   const error = await failed.invoke()
   assert.equal(error.status, 422)
-  assert.equal((await error.json()).html, undefined)
+  assert.equal((await error.json()).files, undefined)
   assert.equal(failed.calls.length, 2)
 })
 
@@ -139,6 +206,12 @@ test('rejects malformed, oversized, wrong type and cross-origin input before inf
     { prompt: 1 },
     { prompt: 'x'.repeat(801) },
     { baseHtml: 3 },
+    { baseFiles: null },
+    { baseFiles: {} },
+    { baseFiles: { 'src/App.jsx': 'x' } },
+    { baseFiles: checkProject(answer).files, baseHtml: legacy },
+    { baseFiles: { ...checkProject(answer).files, '../README.md': 'bad' } },
+    { baseFiles: { ...checkProject(answer).files, 'src/App.jsx': '字'.repeat(10001) } },
     { baseHtml: '字'.repeat(10001) },
   ])
     assert.equal((await invoke(data)).status, 400)

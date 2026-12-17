@@ -2,6 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createContext, runInContext, Script } from 'node:vm'
+import { createProject, isProject } from '../src/project.js'
+import { zip } from '../src/compiler.js'
+import { strFromU8, unzipSync } from 'fflate'
 
 // Load only the trusted host code. No model output is executed by Node.
 const source = readFileSync(new URL('../public/preview.js', import.meta.url), 'utf8')
@@ -61,4 +64,24 @@ test('standalone export keeps records out and its bootstrap parses', () => {
   assert.doesNotMatch(page, /local-record-marker/)
   const script = page.match(/<script>([\s\S]+)<\/script>/)[1]
   assert.doesNotThrow(() => new Script(script))
+})
+
+test('the ZIP contains the identical complete project, including Unicode source, without records', async () => {
+  const files = createProject({
+    'src/App.jsx': "import Panel from './Panel.jsx'\nexport default function App(){return <Panel/>}",
+    'src/Panel.jsx': 'export default function Panel(){return <button>计数</button>}',
+    'src/styles.css': 'button{color:blue}',
+  })
+  assert.ok(isProject(files))
+  const archive = await zip(files).arrayBuffer()
+  const entries = unzipSync(new Uint8Array(archive))
+  assert.equal(Object.keys(entries).length, 6)
+  for (const [path, code] of Object.entries(files)) assert.equal(strFromU8(entries[path]), code)
+  for (const changed of [
+    { ...files, '../extra.js': 'bad' },
+    { ...files, 'package.json': '{}' },
+    { ...files, 'src/main.jsx': '' },
+    { ...files, data: 'private record' },
+  ])
+    assert.throws(() => zip(changed))
 })
