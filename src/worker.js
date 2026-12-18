@@ -1,4 +1,5 @@
 import { createProject, isProject, projectId, sources } from './project.js'
+import { planChecks, validChecks, validFailure, contract } from './checks.js'
 import { isPuzzle, puzzleProject } from './puzzle.js'
 
 // Only the requested change and editable source are sent to the model.
@@ -191,7 +192,17 @@ async function parseInput(request) {
     }
     body += decoder.decode(value, { stream: true })
   }
-  const { prompt, baseFiles, baseHtml = '' } = JSON.parse(body + decoder.decode())
+  const {
+    prompt,
+    baseFiles,
+    baseHtml = '',
+    verify = false,
+    checks,
+    failure,
+  } = JSON.parse(body + decoder.decode())
+  if (typeof verify !== 'boolean') return null
+  if (checks !== undefined && (!verify || !baseFiles || !validChecks(checks))) return null
+  if (failure !== undefined && (!checks || !validFailure(failure, checks))) return null
   if (
     typeof prompt !== 'string' ||
     !prompt.trim() ||
@@ -208,24 +219,32 @@ async function parseInput(request) {
   } else if (baseHtml) {
     data.previousHtml = baseHtml
   }
-  return { data, id: projectId(baseFiles) }
+  return {
+    data,
+    id: projectId(baseFiles),
+    verify,
+    checks,
+    failure: failure && { index: failure.index, reason: failure.reason },
+  }
 }
 
-async function generate({ data, id }, env, signal) {
+async function generate({ data, id, verify, checks, failure }, env, signal) {
+  if (verify && !checks) checks = await planChecks(data, env)
+  const spec = contract(checks, failure)
   let feedback = ''
   let reason = ''
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= (failure ? 1 : 2); attempt++) {
     if (signal.aborted) return null
     const result = await env.AI.run(env.MODEL, {
       messages: [
-        { role: 'system', content: SYSTEM + feedback },
-        { role: 'user', content: JSON.stringify(data) },
+        { role: 'system', content: SYSTEM + spec + feedback },
+        { role: 'user', content: JSON.stringify(failure ? { ...data, failedCheck: checks } : data) },
       ],
       temperature: 0.2,
       max_tokens: 3000,
     })
     const check = checkProject(result?.response, id)
-    if (check.files) return { files: check.files, attempts: attempt }
+    if (check.files) return { files: check.files, attempts: attempt, checks }
     reason = check.reason
     feedback = '\nCorrection from validator for the next generation: ' + check.issue
   }
