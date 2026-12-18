@@ -229,7 +229,7 @@ async function parseInput(request) {
 }
 
 async function generate({ data, id, verify, checks, failure }, env, signal) {
-  if (verify && !checks) checks = await planChecks(data, env)
+  if (verify && !checks) checks = await planChecks(data, env, signal)
   const spec = contract(checks, failure)
   let feedback = ''
   let reason = ''
