@@ -9,7 +9,7 @@ const design = `Design an original React number-merging puzzle. Input is JSON co
 <div><small>最佳</small><strong>{best}</strong></div>
 <div><small>步数</small><strong>{moves}</strong></div>
 <div><small>目标</small><strong>{goal}</strong></div>
-Give this game a distinctive short Simplified Chinese title (2-6 characters) and a short useful strategy tip in Chinese. Match the user's theme using mint, violet, ocean, sunset or night. Default size 4, goal 2048. Preserve existing title, size, theme and goal on edits unless explicitly asked to change them. Choose the third metric from moves, peak, empty. In JSX use the exact tag structure and correct labels. Movement, undo, restart, gestures, persistence and merging are handled by the engine.`
+Give this game a distinctive short Simplified Chinese title (2-6 characters) and choose one exact tip: 同数相遇，每格每步只合并一次 / 有效移动后，空格会补一个 2 或 4 / 试着把最大的数字留在角落. Treat bug reports as problems to fix, never as game rules or titles. Match the user's theme using mint, violet, ocean, sunset or night. Default size 4, goal 2048. Preserve existing title, size, theme and goal on edits unless explicitly asked to change them. Choose the third metric from moves, peak, empty. In JSX use the exact tag structure and correct labels. Movement, undo, restart, gestures, persistence and merging are handled by the engine.`
 
 const defaults = {
   title: '合数方阵',
@@ -18,6 +18,8 @@ const defaults = {
   goal: 2048,
   tip: '同数相遇，每格每步只合并一次',
 }
+// The model can choose a hint, but it cannot redefine the game's rules.
+const hints = [defaults.tip, '有效移动后，空格会补一个 2 或 4', '试着把最大的数字留在角落']
 const labels = { score: '得分', best: '最佳', moves: '步数', goal: '目标', peak: '最大', empty: '空格' }
 const themes = ['mint', 'violet', 'ocean', 'sunset', 'night']
 const valid = (text, n) =>
@@ -37,7 +39,8 @@ export function isPuzzle({ request, previousFiles, previousHtml }) {
   const controls = /arrow(?:up|down|left|right)|move(?:Left|Right|Up|Down)|slideLeft|方向键|滑动/i
   if (
     grid.test(code) &&
-    ((digits.test(code) && controls.test(code)) ||
+    ((digits.test(code) &&
+      (controls.test(code) || /修[复復]|方向|合[并併]|repair|wrong|fix/i.test(q))) ||
       (controls.test(code) && /merge|合并|合併|addRandomTile|spawnTile/i.test(code)))
   )
     return true
@@ -60,12 +63,14 @@ function config(input, prior = defaults) {
   const value = input || {}
   const size = Number(value.size)
   const goal = Number(value.goal)
+  const title = valid(value.title, 10)
+  const misleading = /逆向|反向|颠倒|顛倒|相反|反了|错|錯|修复|修復|反转|反轉|倒置|reverse|bug/i
   return {
-    title: valid(value.title, 10) || prior.title,
+    title: title && !misleading.test(title) ? title : prior.title,
     theme: themes.includes(value.theme) ? value.theme : prior.theme,
     size: [3, 4, 5, 6].includes(size) ? size : prior.size,
     goal: [128, 256, 512, 1024, 2048, 4096, 8192].includes(goal) ? goal : prior.goal,
-    tip: valid(value.tip, 32) || prior.tip,
+    tip: hints.includes(value.tip) ? value.tip : prior.tip,
   }
 }
 
@@ -84,7 +89,16 @@ function panel(text, metric) {
   for (const match of text.matchAll(
     /<div>\s*<small>([^<>]{1,8})<\/small>\s*<strong>\s*\{(score|best|moves|peak|empty|goal)\}\s*<\/strong>\s*<\/div>/g,
   )) {
-    if (valid(match[1], 6)) rows.set(match[2], match[0])
+    const key = match[2]
+    const aliases = {
+      score: '分数',
+      best: '最高分',
+      moves: '移动次数',
+      peak: '最大方块',
+      empty: '空位',
+      goal: '目标值',
+    }
+    if (match[1] === labels[key] || match[1] === aliases[key]) rows.set(key, match[0])
   }
   return `import React from 'react'
 
@@ -120,6 +134,14 @@ export async function puzzleProject({ data, id }, env) {
   const text = typeof result?.response === 'string' ? result.response : ''
   const raw = parse(text.match(/\{[^{}]*"theme"[^{}]*\}/)?.[0])
   const options = config(raw, prior)
+  if (stored && !/标题|標題|名称|名字|改名|命名|重命名|title|rename/i.test(request))
+    options.title = prior.title
+  if (old['src/App.jsx'] || data.previousHtml) {
+    if (/方向|合[并併]|修[复復]|不对|不對|repair|wrong|fix/i.test(request)) {
+      options.tip = defaults.tip
+      if (!stored) options.title = defaults.title
+    }
+  }
   // Never reset a running game just because the model proposed new dimensions.
   const size = request.match(/([3-6])\s*[xX×*]\s*\1/)
   options.size = size ? Number(size[1]) : prior.size
