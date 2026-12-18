@@ -95,7 +95,10 @@ test('generates linked React modules, stylesheet and trusted Vite scaffold', () 
 test('normalizes path variants, named-only React imports and model fences', () => {
   const fenced = answer
     .replace('import React, { useState }', 'import { useState }')
-    .replace("import Panel from './Panel.jsx'", "import Panel from './Panel'; import './styles.css'")
+    .replace(
+      "import Panel from './Panel.jsx'",
+      "import Panel from './Panel'; import './styles.css'",
+    )
     .replace('@@file src/App.jsx', '// src/App.jsx\n\x60\x60\x60jsx')
     .replace('@@file src/Panel.jsx', '\x60\x60\x60\n@@file src/Panel.jsx')
     .replace('@@file src/styles.css', '/* src/styles.css */')
@@ -262,7 +265,10 @@ test('timeout limits waiting and prevents a retry after the deadline', async (t)
 
 test('normalizes missing hook imports within the module that uses them', () => {
   const { files } = checkProject(
-    answer.replace('return <output>', 'const label = useMemo(() => count, [count]); return <output>'),
+    answer.replace(
+      'return <output>',
+      'const label = useMemo(() => count, [count]); return <output>',
+    ),
   )
   assert.match(files['src/Panel.jsx'], /import { useMemo } from 'react'/)
   assert.doesNotMatch(files['src/App.jsx'], /useMemo/)
@@ -411,4 +417,193 @@ test('replans a copy of initial values before writing code without dropping genu
     assert.equal(calls.length, proposals.length + 1)
     assert.ok(isProject(result.files))
   }
+})
+
+const suite = { verify: true, suite: true }
+const addCase = {
+  id: 1,
+  title: '新增条目',
+  save: false,
+  steps: [
+    ['fill', 'item', '松子7153'],
+    ['click', 'add'],
+    ['text', 'list', '松子7153'],
+  ],
+}
+test('an incomplete proposed plan cannot silently drop explicit independent requirements', async () => {
+  const prompt =
+    '做一个采购清单，可以添加物品、勾选完成、删除物品，刷新后保留物品和完成状态，配色美观。'
+  const { invoke, calls } = api([JSON.stringify([addCase]), answer])
+  const result = await (await invoke({ ...suite, prompt })).json()
+  assert.equal(result.cases.length, 5)
+  const [add, check, remove, restore, manual] = result.cases
+  assert.deepEqual(add.steps, addCase.steps)
+  assert.deepEqual(check.steps.slice(-3), [
+    ['toggle', 'done'],
+    ['checked', 'done', 'true'],
+    add.steps[2],
+  ])
+  assert.equal(remove.steps.at(-1)[0], 'absent')
+  assert.equal(restore.save, true)
+  assert.deepEqual(restore.steps, check.steps)
+  assert.deepEqual(manual, { title: '配色美观', steps: [], save: false })
+  assert.doesNotMatch(JSON.stringify(calls[1]), /松子7153/)
+  assert.match(calls[1].messages[0].content, /data-check="done"/)
+  assert.match(calls[1].messages[0].content, /data-check="remove"/)
+})
+test('calculator edits retain the old tests and add the new action, with no replanning on failure', async () => {
+  const one = {
+    title: '加一',
+    steps: [
+      ['click', 'inc'],
+      ['number', 'count', '1'],
+    ],
+    save: false,
+  }
+  const reset = {
+    id: 1,
+    title: '归零',
+    steps: [...one.steps, ['click', 'zero'], ['number', 'count', '0']],
+    save: false,
+  }
+  const { invoke, calls } = api([JSON.stringify([reset]), answer, answer])
+  const data = { ...suite, baseFiles: checkProject(answer).files, prompt: '归零', cases: [one] }
+  const { cases } = await (await invoke(data)).json()
+  assert.deepEqual(cases, [one, { title: '归零', steps: reset.steps, save: false }])
+  const failure = { index: 1, caseIndex: 0, reason: 'assert', extra: 'private marker' }
+  const failures = [{ index: 2, caseIndex: 1, reason: 'missing' }]
+  const next = await (await invoke({ ...data, cases, failure, failures })).json()
+  assert.deepEqual(next.cases, cases)
+  assert.equal(calls.length, 3)
+  const repair = JSON.parse(calls[2].messages[1].content)
+  assert.deepEqual(
+    repair.failedCases.map((c) => [c.title, c.step, c.reason]),
+    [
+      ['加一', 2, 'assert'],
+      ['归零', 3, 'missing'],
+    ],
+  )
+  assert.doesNotMatch(JSON.stringify(calls), /private marker/)
+})
+test('non-list goals are matched by id, out-of-order plans and missing goals stay distinguishable', async () => {
+  const plan = [
+    {
+      id: 3,
+      steps: [
+        ['fill', 'x', '419'],
+        ['click', 'clear'],
+        ['value', 'x', ''],
+      ],
+    },
+    {
+      id: 1,
+      steps: [
+        ['fill', 'a', '14'],
+        ['fill', 'b', '7'],
+        ['click', 'divide'],
+        ['number', 'result', 2],
+      ],
+    },
+    {
+      id: 4,
+      save: true,
+      steps: [
+        ['click', 'show'],
+        ['changed', 'status'],
+      ],
+    },
+  ]
+  const { invoke } = api([plan, answer])
+  const result = await (
+    await invoke({ ...suite, prompt: '除法运算，检查除数为零，清空输入，刷新保留结果' })
+  ).json()
+  assert.equal(result.cases.length, 4)
+  assert.deepEqual(result.cases[0].steps.at(-1), ['number', 'result', '2'])
+  assert.equal(result.cases[1].steps.length, 0)
+  assert.deepEqual(result.cases[2].steps.at(-1), ['value', 'x', ''])
+  assert.equal(result.cases[3].steps.length, 0)
+})
+test('invalid or fabricated cases and failures cannot reach the model', async () => {
+  const { invoke, calls } = api()
+  const { id, ...item } = addCase
+  const data = { ...suite, baseFiles: checkProject(answer).files, cases: [item] }
+  for (const extra of [
+    { verify: false },
+    { cases: [] },
+    { cases: [item, ...Array(10).fill(item)] },
+    { cases: [{ ...item, script: 'no' }] },
+    {
+      cases: [
+        {
+          ...item,
+          steps: [
+            ['toggle', 'ok'],
+            ['checked', 'ok', 'yes'],
+          ],
+        },
+      ],
+    },
+    {
+      cases: [
+        {
+          ...item,
+          steps: [
+            ['toggle', 'bad"]'],
+            ['checked', 'ok', 'true'],
+          ],
+        },
+      ],
+    },
+    {
+      cases: [
+        {
+          ...item,
+          steps: [
+            ['click', 'a'],
+            ['eval', 'b'],
+          ],
+        },
+      ],
+    },
+    {
+      cases: [
+        {
+          ...item,
+          steps: [
+            ['click', 'a'],
+            ['changed', 'b'],
+          ],
+          save: true,
+        },
+      ],
+    },
+    { failure: { caseIndex: 1, index: 1, reason: 'missing' } },
+    { failure: { caseIndex: 0, index: 3, reason: 'missing' } },
+    { failure: { caseIndex: 0, index: 0, reason: 'raw error' } },
+    { failures: [{ caseIndex: 0, index: 0, reason: 'missing' }] },
+    { baseFiles: undefined },
+    { checks: item.steps },
+    { legacyPrompt: 'x'.repeat(801) },
+  ])
+    assert.equal((await invoke({ ...data, ...extra })).status, 400)
+  assert.equal(calls.length, 0)
+})
+test('manual, unparseable and excessive plans do not fabricate successes', async () => {
+  const { invoke } = api([
+    'malformed',
+    'malformed',
+    answer,
+    Array.from({ length: 10 }, (_, i) => ({ id: i + 1, steps: [] })),
+    answer,
+  ])
+  const a = await (await invoke({ ...suite, prompt: '卡片，阴影' })).json()
+  assert.deepEqual(
+    a.cases.map((c) => c.steps),
+    [[], []],
+  )
+  const b = await (
+    await invoke({ ...suite, prompt: Array.from({ length: 14 }, (_, i) => '要求' + i).join('，') })
+  ).json()
+  assert.equal(b.cases.length, 10)
+  assert.match(b.cases.at(-1).title, /上限/)
 })

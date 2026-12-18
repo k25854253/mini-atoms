@@ -1361,6 +1361,72 @@ dialog[open] {
   margin: 0;
 }
 
+.evidence.manual {
+  border-color: #efd9af;
+  background: #fffbf2;
+}
+.evidence.failed {
+  border-color: #f5c9c2;
+  background: #fff7f5;
+}
+.evidence.manual > summary,
+.case.manual b {
+  color: #895210;
+}
+.evidence.failed > summary,
+.case.failed b,
+.case li.failed {
+  color: #a23c2d;
+}
+.evidence[open] > summary {
+  margin-bottom: 6px;
+}
+.evidence .case {
+  padding: 7px 0;
+  border-top: 1px solid #505d7426;
+  color: #42495d;
+}
+.case summary {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: #262d43;
+  font-weight: 550;
+}
+.case summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  align-self: center;
+  flex: 0 0 auto;
+  margin: 0 3px;
+  border: solid #787e95;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.case[open] summary::before {
+  transform: translateY(-2px) rotate(45deg);
+}
+.case summary b {
+  margin-left: auto;
+  white-space: nowrap;
+  color: #106c51;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.case p {
+  margin: 4px 0 0;
+}
+.evidence .case + label {
+  padding-top: 4px;
+}
+.hint,
+.evidence {
+  overflow-wrap: anywhere;
+}
+.trial-warning + .evidence {
+  margin-top: 10px;
+}
 .hint .try-draft {
   display: flex;
   margin: 8px auto 0;

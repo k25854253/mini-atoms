@@ -162,7 +162,7 @@ function home() {
   <div class="storage-warning" role="alert"></div>
   <section class="start"><div class="orb"><img src="atom.svg" alt=""></div>
    <h1>今天想做点<span>什么应用？</span></h1>
-   <p>生成 React + Vite 多文件项目，自动试用并验证，失败时尝试修复一次。</p>
+   <p>生成 React + Vite 多文件项目，按需求逐项验证，失败时尝试修复一次。</p>
    ${composer(true)}
    <div class="quicklist">${Object.entries(types)
      .map(
@@ -291,19 +291,97 @@ function describeStep([op, name, value]) {
       return '核对 ' + name + ' 包含「' + value + '」'
     case 'changed':
       return '核对 ' + name + ' 已改变'
+    case 'toggle':
+      return '切换 ' + name + ' 的勾选状态'
+    case 'checked':
+      return '核对 ' + name + (value === 'true' ? ' 已勾选' : ' 未勾选')
+    case 'absent':
+      return '核对 ' + name + ' 中的「' + value + '」已消失'
+    case 'value':
+      return '核对 ' + name + (value ? ' 的值为「' + value + '」' : ' 已清空')
   }
 }
+function validCases(cases) {
+  return (
+    Array.isArray(cases) &&
+    cases.length > 0 &&
+    cases.length <= 10 &&
+    cases.every(
+      (c) =>
+        typeof c?.title === 'string' &&
+        c.title.trim() &&
+        c.title.length <= 80 &&
+        !/[\u0000-\u001f]/.test(c.title) &&
+        typeof c.save === 'boolean' &&
+        Object.keys(c).every((key) => ['title', 'steps', 'save'].includes(key)) &&
+        Array.isArray(c.steps) &&
+        (c.steps.length
+          ? validSteps(c.steps) && (!c.save || c.steps.at(-1)[0] !== 'changed')
+          : !c.save),
+    )
+  )
+}
+
+function stepList(steps, save, failure) {
+  const rows = steps.map((step, index) => {
+    const failed = failure?.index === index
+    return (
+      '<li' +
+      (failed ? ' class="failed"' : '') +
+      '>' +
+      esc(describeStep(step)) +
+      (failed ? ' · ' + esc(issueText(failure)) : '') +
+      '</li>'
+    )
+  })
+  if (save) rows.push('<li>在全新页面中载入测试记录，复核最后一次操作的结果</li>')
+  return '<ol>' + rows.join('') + '</ol>'
+}
+
+// Only successful candidates enter the version history. Drafts carry the
+// actual per-case outcomes from the failed run. Empty cases never count as passes.
+function caseReport({ cases, repaired, restored, outcomes }, edit = '') {
+  const manual = cases.filter((c) => !c.steps.length).length
+  const failed = outcomes?.filter((result) => result && !result.ok).length || 0
+  const passed = cases.length - manual - failed
+  const label = restored ? '原版本验证记录' : repaired ? '修复后复测' : '逐项验证'
+  const summary = [
+    label,
+    passed + ' 项通过',
+    failed && failed + ' 项未通过',
+    manual && manual + ' 项待手测',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const rows = cases
+    .map(({ title, steps, save }, index) => {
+      const result = outcomes?.[index]
+      const failure = result && !result.ok ? result : null
+      const state = !steps.length ? 'manual' : failure ? 'failed' : 'passed'
+      const status = !steps.length ? '待手测' : failure ? '未通过' : '通过'
+      const body = steps.length
+        ? stepList(steps, save, failure)
+        : '<p>请在预览中手动确认这项需求。</p>'
+      return `<details class="case ${state}"><summary><span>${esc(title)}</span><b>${status}</b></summary>${body}</details>`
+    })
+    .join('')
+  return `<details class="evidence${failed ? ' failed' : manual ? ' manual' : ''}"><summary>${summary}</summary>
+    ${repaired ? '<div>' + esc(repaired) + '</div>' : ''}
+    ${rows}
+    ${edit}</details>`
+}
 function evidence(version, current) {
-  if (!validSteps(version.checks)) return ''
   const { checks, repaired, boardSize, restored } = version
   const edit =
     current && !boardSize
       ? '<label><input id="renew" type="checkbox">下次修改时重新设计用例</label>'
       : ''
-  return `<details class="evidence"><summary>${restored ? '原版本验证记录' : repaired ? '修复后复测通过' : '功能验证通过'} · ${checks.length} 步</summary>
+  if (validCases(version.cases)) return caseReport(version, edit)
+  if (!validSteps(checks)) return ''
+  return `<details class="evidence"><summary>${restored ? '原版本验证记录' : repaired ? '修复后复测通过' : '单条用例通过'} · ${checks.length} 步</summary>
     ${repaired ? '<div>' + esc(repaired) + '</div>' : ''}
     ${boardSize ? '<div>测试棋盘第一行放置两个 2，其余为空。</div>' : ''}
-    <ol>${checks.map((step) => '<li>' + esc(describeStep(step)) + '</li>').join('')}</ol>
+    ${stepList(checks)}
     ${edit}</details>`
 }
 function feed() {
@@ -370,6 +448,7 @@ async function openDraft() {
     '试用草稿',
     `<div class="trial-warning" role="alert"><strong>功能验证未通过</strong> · ${esc(trial.detail)}
     <div>此预览与项目隔离，关闭后不会保存试用数据。</div></div>
+    ${trial.cases ? caseReport(trial) : ''}
     <div class="trial-frame"></div>
     <button class="outline" data-a="backToPrompt">返回修改需求</button>`,
   )
@@ -425,7 +504,8 @@ function help() {
     `<p>输入一个需求，或点击示例后按「生成应用」。适合计算器、记录表和小看板等单页工具，暂不支持外部数据、登录和服务器端功能。</p>
  <p>选择「2048 数字合并」后，可用键盘方向键、滑动或下方箭头操作。每步先合并再补一个数字，无效移动不补数。修改旧版时可输入「修复 2048 的方向和合并，保留进度」。</p>
  <p>试试 SLO 计算器，添加 12 和 18 分钟两笔中断，刷新页面。追加「增加 99.95% 和 99.99% 的预算对比」，再从版本历史恢复 V1。</p>
- <p>功能验证会在独立的测试页面里试用一条流程，不会读写你的记录。测试失败时用同一用例修复、复测一次。复测未通过时，可运行的草稿支持临时试用，不写入项目和版本。没有可执行用例时会注明仅通过启动检查。请确认测试预期和实际结果。遇到功能变更，可展开上一版的验证详情，勾选「下次修改时重新设计用例」。</p>
+ <p>展开「逐项验证」查看每项需求、操作和预期结果。每个用例在独立页面里执行，保存类用例会重新载入测试数据。测试不会读写你的记录。通过仅表示列出的用例通过，请在预览中确认「待手测」以及未列出的需求。</p>
+ <p>修改时会复测原用例，并为新增需求设计用例。变更原有规则时，可展开上版验证详情，勾选「下次修改时重新设计用例」。验证失败后会自动修复一次，按原计划全部复测。仍未通过时保留原版，可运行的草稿可临时试用，不保存试用数据。</p>
  <p>切到「代码」即可按文件浏览或复制源码。点击「下载 ZIP」获得完整 React + Vite 项目。解压后检查源码，再运行 <code>npm install</code> 和 <code>npm run dev</code>。旧版 HTML 项目可继续使用，首次修改将生成多文件版本。</p>
  <p>项目和记录保存在此浏览器，清除站点数据后会丢失。下载内容不包含当前记录。按 Enter 发送，Shift + Enter 换行。</p>`,
   )
@@ -623,7 +703,7 @@ async function mountPreview() {
     if (session === epoch) lock(false)
   }
 }
-async function generate(prompt, previous, checks, failure) {
+async function generate(prompt, previous, plan) {
   const controller = new AbortController()
   request = controller
   const timer = setTimeout(() => controller.abort(), 85000)
@@ -636,8 +716,7 @@ async function generate(prompt, previous, checks, failure) {
         baseFiles: previous?.files,
         baseHtml: previous?.html,
         verify: true,
-        checks,
-        failure,
+        ...plan,
       }),
       signal: controller.signal,
     })
@@ -670,55 +749,136 @@ function issueText(result) {
   return '第 ' + (result.index + 1) + ' 步' + (message[result.reason] || '未通过')
 }
 
-// A candidate never receives the live records during testing. Keep the first
-// plan and seed outside the repair response so a retry cannot relax the check.
+function planForEdit(previous) {
+  const plan = { suite: true }
+  if (!previous || previous.boardSize) return plan
+  const renew = $('#renew')?.checked
+  if (!renew && validCases(previous.cases)) {
+    plan.cases = previous.cases
+  } else {
+    // Upgrade a single-flow project using the original request as context.
+    const original = p.versions[0]?.prompt
+    if (!renew && typeof original === 'string' && original.trim())
+      plan.legacyPrompt = original.slice(0, 800)
+    if (!renew && validSteps(previous.checks))
+      plan.cases = [{ title: '原版交互', steps: previous.checks, save: false }]
+  }
+  return plan
+}
+
+// Every case gets an isolated frame. Limit simultaneous React instances even
+// when many cases are planned, and retain the order of the original request.
+async function exerciseCases(files, cases, seed, legacy, retry, mustSave, signal) {
+  const results = cases.map(() => null)
+  const active = cases.map((_, index) => index).filter((index) => cases[index].steps.length)
+  let html
+  try {
+    html = await MiniProject.preview(files)
+  } catch {
+    results[active[0]] = { ok: false, index: 0, reason: 'compile' }
+    return results
+  }
+  for (let offset = 0; offset < active.length && !signal.aborted; offset += 2) {
+    const batch = active.slice(offset, offset + 2)
+    const labels = batch.map((index) => cases[index].title).join('、')
+    notice(
+      (retry ? '正在复测' : '正在逐项验证') +
+        '（' +
+        (offset + batch.length) +
+        '/' +
+        active.length +
+        '）' +
+        labels,
+    )
+    await Promise.all(
+      batch.map(async (index) => {
+        const { steps, save } = cases[index]
+        results[index] = await runChecks(
+          html,
+          steps,
+          signal,
+          seed,
+          save || mustSave.has(index),
+          legacy,
+        )
+      }),
+    )
+  }
+  return results
+}
+
+// Keep the original plan outside the repair response. A repaired app must
+// still pass every previously successful case with the exact same inputs.
 async function checkedCandidate(prompt, previous, session) {
-  const reuse =
-    previous && !previous.boardSize && !$('#renew')?.checked && validSteps(previous.checks)
-      ? previous.checks
-      : undefined
-  let candidate = await generate(prompt, previous, reuse)
+  const plan = planForEdit(previous)
+  let candidate = await generate(prompt, previous, plan)
   if (session !== epoch) return
-  const steps = candidate.boardSize ? candidate.checks : reuse || candidate.checks
-  if (!steps) return candidate
-  if (!validSteps(steps)) throw new Error('验收用例格式错误，请重试。')
-  const boardSize = candidate.boardSize
+  const { boardSize, checks } = candidate
+  // During a rolling deployment an older Worker can still return flat checks.
+  const legacy = !!boardSize || (candidate.cases == null && !!checks)
+  const cases = legacy
+    ? [{ title: boardSize ? '合并计分' : '原版交互', steps: checks, save: false }]
+    : candidate.cases
+  if (cases == null) return candidate
+  if (!validCases(cases) || (legacy && !validSteps(checks)))
+    throw new Error('验收用例格式错误，请重试。')
+  if (!cases.some((c) => c.steps.length)) return candidate
   let seed = null
   if (boardSize) {
     if (![3, 4, 5, 6].includes(boardSize)) throw new Error('测试棋盘尺寸不正确。')
     seed = { board: [2, 2, ...Array(boardSize ** 2 - 2).fill(0)], score: 0 }
   }
   let repaired, trial
-  let requireSave = false
+  const mustSave = new Set()
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController()
     request = controller
-    notice((attempt ? '正在复测原用例' : '正在隔离环境中验证功能') + ' · ' + steps.length + ' 步…')
-    let outcome
+    let outcomes
     try {
-      const html = await MiniProject.preview(candidate.files)
-      if (session !== epoch) return
-      outcome = await runChecks(html, steps, controller.signal, seed, requireSave)
-    } catch {
-      outcome = { ok: false, index: 0, reason: 'compile' }
+      outcomes = await exerciseCases(
+        candidate.files,
+        cases,
+        seed,
+        legacy,
+        attempt,
+        mustSave,
+        controller.signal,
+      )
     } finally {
       if (request === controller) request = null
     }
     if (session !== epoch) return
-    if (outcome.ok) return { ...candidate, checks: steps, boardSize, repaired }
-    requireSave = outcome.reason === 'restore'
-    const reason = issueText(outcome)
-    const detail = reason + '。' + describeStep(steps[outcome.index]) + '。'
-    if (['missing', 'input', 'disabled', 'unchanged', 'assert', 'restore'].includes(outcome.reason))
-      trial = { files: candidate.files, detail }
+    const failures = outcomes.flatMap((outcome, caseIndex) =>
+      outcome && !outcome.ok ? [{ caseIndex, index: outcome.index, reason: outcome.reason }] : [],
+    )
+    if (!failures.length)
+      return {
+        ...candidate,
+        cases: legacy ? undefined : cases,
+        checks: legacy ? checks : undefined,
+        boardSize,
+        repaired,
+      }
+    for (const item of failures) if (item.reason === 'restore') mustSave.add(item.caseIndex)
+    const [failure, ...others] = failures
+    const { title, steps } = cases[failure.caseIndex]
+    const reason = '「' + title + '」' + issueText(failure)
+    const detail = reason + '。' + describeStep(steps[failure.index]) + '。'
+    if (['missing', 'input', 'disabled', 'unchanged', 'assert', 'restore'].includes(failure.reason))
+      trial = { files: candidate.files, detail, cases, outcomes }
     if (attempt === 1) throw Object.assign(new Error('修复后复测未通过，' + detail), { trial })
-    repaired = '首次验证' + reason + '，已自动修复并用相同步骤复测。'
+    repaired =
+      '首次验证未通过的项目' +
+      failures
+        .map((item) => '「' + cases[item.caseIndex].title + '」' + issueText(item))
+        .join('、') +
+      '。已按原计划复测。'
     notice(reason + '，正在自动修复（1/1）…')
     try {
-      candidate = await generate(prompt, candidate, steps, {
-        index: outcome.index,
-        reason: outcome.reason,
-      })
+      const repair = legacy
+        ? { checks, failure: { index: failure.index, reason: failure.reason } }
+        : { suite: true, cases, failure, failures: others.length ? others : undefined }
+      candidate = await generate(prompt, candidate, repair)
     } catch (error) {
       if (trial) error.trial = trial
       throw error
@@ -741,12 +901,13 @@ async function commitVersion(prompt, restoreIndex) {
     if (session !== epoch) return
     const { files, html, attempts } = result
     const version = files ? { files } : { html }
-    if (validSteps(result.checks)) {
+    if (validCases(result.cases)) version.cases = result.cases
+    else if (validSteps(result.checks)) {
       version.checks = result.checks
       version.boardSize = result.boardSize
-      if (restoring) version.restored = true
-      else version.repaired = result.repaired
     }
+    if (restoring) version.restored = true
+    else version.repaired = result.repaired
     if (first) {
       const kind = Object.keys(types).find((k) => types[k].prompt === prompt) || 'custom'
       p = {
@@ -771,8 +932,10 @@ async function commitVersion(prompt, restoreIndex) {
       ? '已恢复 V' + (restoreIndex + 1) + ' 的代码，继续使用当前数据。'
       : tileNote +
         (attempts === 2 ? '结构检查重试成功。' : '') +
-        (version.repaired ? '首次验证未通过，已自动修复并复测通过。' : '') +
-        (version.checks ? '' : '未获得可执行的功能用例，本次仅做启动检查。') +
+        (version.repaired ? '已自动修复一次，全部可执行用例复测通过。' : '') +
+        (version.checks || version.cases?.some((c) => c.steps.length)
+          ? ''
+          : '未获得可执行的功能用例，本次仅做启动检查。') +
         `React + Vite 项目已通过启动检查。切到「代码」查看 ${Object.keys(files).length} 个文件。`
     p.t = Date.now()
     p.versions.push({ ...version, prompt, summary, t: p.t })

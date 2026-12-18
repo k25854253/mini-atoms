@@ -1,5 +1,13 @@
 import { createProject, isProject, projectId, sources } from './project.js'
-import { planChecks, validChecks, validFailure, contract } from './checks.js'
+import {
+  planChecks,
+  validChecks,
+  validFailure,
+  contract,
+  validCases,
+  planCases,
+  suiteContract,
+} from './checks.js'
 import { isPuzzle, puzzleProject } from './puzzle.js'
 
 // Only the requested change and editable source are sent to the model.
@@ -152,7 +160,10 @@ export function checkProject(text, id) {
       issue:
         'Return complete default-exported React components App and Panel, render <Panel /> in App, and finish the stylesheet.',
     }
-  if (!/<(?:input|select|textarea|button|canvas|details)\b/i.test(jsx) || !/\bon[A-Z]\w*\s*=/.test(jsx))
+  if (
+    !/<(?:input|select|textarea|button|canvas|details)\b/i.test(jsx) ||
+    !/\bon[A-Z]\w*\s*=/.test(jsx)
+  )
     return { reason: 'controls', issue: 'Include interactive React controls with event handlers.' }
   if (
     !/\bwindow\.loadState\s*\(/.test(app) ||
@@ -198,11 +209,40 @@ async function parseInput(request) {
     baseHtml = '',
     verify = false,
     checks,
+    suite = false,
+    cases,
+    legacyPrompt,
     failure,
+    failures = [],
   } = JSON.parse(body + decoder.decode())
   if (typeof verify !== 'boolean') return null
   if (checks !== undefined && (!verify || !baseFiles || !validChecks(checks))) return null
-  if (failure !== undefined && (!checks || !validFailure(failure, checks))) return null
+  if (typeof suite !== 'boolean' || (suite && (!verify || checks !== undefined))) return null
+  if (
+    legacyPrompt !== undefined &&
+    (!suite ||
+      (!baseFiles && !baseHtml) ||
+      typeof legacyPrompt !== 'string' ||
+      legacyPrompt.length > 800)
+  )
+    return null
+  if (cases !== undefined && (!suite || !baseFiles || !validCases(cases))) return null
+  if (!Array.isArray(failures) || (failures.length && (!suite || !failure))) return null
+  const broken = []
+  if (suite && failure !== undefined) {
+    if (!cases || failures.length >= cases.length) return null
+    for (const item of [failure, ...failures]) {
+      const pos = item?.caseIndex
+      if (
+        !Number.isInteger(pos) ||
+        !cases[pos] ||
+        !validFailure(item, cases[pos].steps) ||
+        broken.some((f) => f.caseIndex === pos)
+      )
+        return null
+      broken.push({ caseIndex: pos, index: item.index, reason: item.reason })
+    }
+  } else if (failure !== undefined && (!checks || !validFailure(failure, checks))) return null
   if (
     typeof prompt !== 'string' ||
     !prompt.trim() ||
@@ -224,13 +264,38 @@ async function parseInput(request) {
     id: projectId(baseFiles),
     verify,
     checks,
+    suite,
+    cases,
+    legacyPrompt,
+    broken,
     failure: failure && { index: failure.index, reason: failure.reason },
   }
 }
 
-async function generate({ data, id, verify, checks, failure }, env, signal) {
-  if (verify && !checks) checks = await planChecks(data, env, signal)
-  const spec = contract(checks, failure)
+async function generate(
+  { data, id, verify, checks, suite, cases, legacyPrompt, failure, broken },
+  env,
+  signal,
+) {
+  if (suite && !failure) {
+    if (cases?.length === 10) return { issue: '已达到 10 项验证上限，请勾选重新设计用例' }
+    cases = await planCases(data, env, signal, cases, legacyPrompt)
+    if (!validCases(cases)) return { issue: '验证计划无效' }
+  } else if (!suite && verify && !checks) checks = await planChecks(data, env, signal)
+  let spec = suite ? suiteContract(cases) : contract(checks, failure)
+  let input = data
+  if (suite && failure) {
+    spec +=
+      '\nRepair all failures in failedCases; step numbers start at one. Keep all passing behaviors and data markers. A restore failure requires working saveState and loadState and all final values after reload. Return all three files. Fix the general behavior; never hardcode the examples or change the tests.'
+    input = {
+      ...data,
+      failedCases: broken.map(({ caseIndex, index, reason }) => ({
+        ...cases[caseIndex],
+        step: index + 1,
+        reason,
+      })),
+    }
+  } else if (failure) input = { ...data, failedCheck: checks }
   let feedback = ''
   let reason = ''
   for (let attempt = 1; attempt <= (failure ? 1 : 2); attempt++) {
@@ -238,13 +303,14 @@ async function generate({ data, id, verify, checks, failure }, env, signal) {
     const result = await env.AI.run(env.MODEL, {
       messages: [
         { role: 'system', content: SYSTEM + spec + feedback },
-        { role: 'user', content: JSON.stringify(failure ? { ...data, failedCheck: checks } : data) },
+        { role: 'user', content: JSON.stringify(input) },
       ],
       temperature: 0.2,
       max_tokens: 3000,
     })
     const check = checkProject(result?.response, id)
-    if (check.files) return { files: check.files, attempts: attempt, checks }
+    if (check.files)
+      return { files: check.files, attempts: attempt, ...(suite ? { cases } : { checks }) }
     reason = check.reason
     feedback = '\nCorrection from validator for the next generation: ' + check.issue
   }
@@ -310,7 +376,10 @@ export default {
         }),
       ])
       if (!answer?.files)
-        return fail('生成未通过检查（' + (answer?.issue || '项目不完整') + '），请简化需求后重试。', 422)
+        return fail(
+          '生成未通过检查（' + (answer?.issue || '项目不完整') + '），请简化需求后重试。',
+          422,
+        )
       return response({ ...answer, elapsedMs: Date.now() - start })
     } catch {
       if (controller.signal.aborted) return fail('模型响应超时，请稍后重试。', 504)
