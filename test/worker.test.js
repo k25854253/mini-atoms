@@ -95,10 +95,7 @@ test('generates linked React modules, stylesheet and trusted Vite scaffold', () 
 test('normalizes path variants, named-only React imports and model fences', () => {
   const fenced = answer
     .replace('import React, { useState }', 'import { useState }')
-    .replace(
-      "import Panel from './Panel.jsx'",
-      "import Panel from './Panel'; import './styles.css'",
-    )
+    .replace("import Panel from './Panel.jsx'", "import Panel from './Panel'; import './styles.css'")
     .replace('@@file src/App.jsx', '// src/App.jsx\n\x60\x60\x60jsx')
     .replace('@@file src/Panel.jsx', '\x60\x60\x60\n@@file src/Panel.jsx')
     .replace('@@file src/styles.css', '/* src/styles.css */')
@@ -279,4 +276,97 @@ test('a failed retry exposes only an actionable category, never rejected source'
   const message = (await response.json()).error
   assert.match(message, /不支持的浏览器功能/)
   assert.doesNotMatch(message, /test-marker|localStorage/)
+})
+
+const steps = [
+  ['fill', 'amount', '7153'],
+  ['click', 'commit'],
+  ['number', 'sum', '7153'],
+]
+test('plans before generating, withholds the answers and never replans during a repair', async () => {
+  const { invoke, calls } = api([JSON.stringify(steps), answer, answer, answer])
+  const first = await (await invoke({ verify: true })).json()
+  assert.deepEqual(first.checks, steps)
+  assert.equal(calls.length, 2)
+  assert.match(calls[0].messages[0].content, /acceptance tester/)
+  assert.match(calls[1].messages[0].content, /data-check/)
+  assert.doesNotMatch(JSON.stringify(calls[1]), /7153/)
+  const edit = { verify: true, baseFiles: first.files, checks: steps }
+  const next = await (await invoke(edit)).json()
+  assert.deepEqual(next.checks, steps)
+  assert.equal(calls.length, 3)
+  const repaired = await (
+    await invoke({
+      ...edit,
+      failure: { index: 2, reason: 'assert', html: 'IGNORE_MARKER' },
+      data: { note: 'IGNORE_MARKER' },
+    })
+  ).json()
+  assert.deepEqual(repaired.checks, steps)
+  assert.equal(calls.length, 4)
+  assert.match(calls[3].messages[0].content, /Failure at step 3, category assert/)
+  assert.deepEqual(JSON.parse(calls[3].messages[1].content).failedCheck, steps)
+  assert.doesNotMatch(JSON.stringify(calls), /IGNORE_MARKER/)
+  assert.equal(repaired.files['src/main.jsx'], first.files['src/main.jsx'])
+})
+
+test('invalid steps and unbounded error details cannot trigger inference', async () => {
+  const { invoke, calls } = api()
+  const request = { verify: true, baseFiles: checkProject(answer).files, checks: steps }
+  for (const checks of [
+    [['eval', 'x'], steps[2]],
+    [['click', 'a #b'], steps[2]],
+    [['fill', 'x', 'a'.repeat(81)], steps[2]],
+    [steps[1], ['number', 'y', 'Infinity']],
+    [['key', 'Escape'], steps[2]],
+    [steps[1]],
+    [steps[2], steps[1]],
+    Array(4).fill(steps).flat(),
+  ]) {
+    assert.equal((await invoke({ ...request, checks })).status, 400)
+  }
+  for (const failure of [
+    { index: 3, reason: 'missing' },
+    { index: -1, reason: 'input' },
+    { index: 0, reason: 'raw output' },
+  ])
+    assert.equal((await invoke({ ...request, failure })).status, 400)
+  assert.equal((await invoke({ ...request, baseFiles: undefined })).status, 400)
+  assert.equal(calls.length, 0)
+})
+
+test('an unsupported plan explicitly returns no check and cannot inject code', async () => {
+  for (const plan of ['[]', 'not json', '[["eval","badCommand"],["changed","list"]]']) {
+    const { invoke, calls } = api([plan, answer])
+    const response = await (await invoke({ verify: true })).json()
+    assert.equal(response.checks, null)
+    assert.ok(isProject(response.files))
+    assert.doesNotMatch(JSON.stringify(calls[1]), /badCommand/)
+  }
+})
+
+test('a repair that returns malformed modules stops without another model call', async () => {
+  const { invoke, calls } = api(['invalid', answer])
+  const response = await invoke({
+    verify: true,
+    baseFiles: checkProject(answer).files,
+    checks: steps,
+    failure: { index: 2, reason: 'assert' },
+  })
+  assert.equal(response.status, 422)
+  assert.equal(calls.length, 1)
+})
+
+test('verified number puzzles exercise the visible score from a separate fixture', async () => {
+  const { invoke, calls } = api([
+    '{"theme":"mint"}\n<div><small>得分</small><strong> {score} </strong></div>',
+  ])
+  const result = await (await invoke({ prompt: '做一个 2048 游戏', verify: true })).json()
+  assert.deepEqual(result.checks, [
+    ['key', 'ArrowLeft'],
+    ['number', 'score', '4'],
+  ])
+  assert.equal(result.boardSize, 4)
+  assert.match(result.files['src/Panel.jsx'], /data-check="score"/)
+  assert.equal(calls.length, 1)
 })
