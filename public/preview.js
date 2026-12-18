@@ -67,8 +67,9 @@ function validSteps(steps) {
 }
 
 // Serialized into the opaque test frame. Actions and expectations are data,
-// never JavaScript. The frame reports a status and step index only.
-async function exercise(steps, progress) {
+// never JavaScript. A temporary snapshot may be sent to the local test host
+// for one fresh load. It never goes to the model or project storage.
+async function exercise(steps, progress, restore = false) {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 90))
   function find(target) {
     const matches = document.querySelectorAll('[data-check="' + target + '"], #' + target)
@@ -102,7 +103,11 @@ async function exercise(steps, progress) {
   for (const [op, target] of steps) {
     if (['number', 'text', 'changed'].includes(op)) initial.set(target, read(find(target)))
   }
+  // Only the final group of exact expectations describes the saved result.
+  // Never repeat a click or add a second record in the restored frame.
+  const lastAction = steps.findLastIndex(([op]) => ['click', 'fill', 'key'].includes(op))
   for (const [index, [op, target, value]] of steps.entries()) {
+    if (restore && (index <= lastAction || op === 'changed')) continue
     progress(index)
     const el = find(target)
     if (op === 'key') {
@@ -163,12 +168,12 @@ async function exercise(steps, progress) {
     }
     await settle()
   }
-  if (!observedChange) return 'unchanged'
+  if (!restore && !observedChange) return 'unchanged'
 }
 
 // A disposable host gives each run its own channel and in-memory snapshot.
 // It has no path to the live project's storage, even on failure or abort.
-async function runChecks(html, steps, signal, seed = null) {
+async function runChecks(html, steps, signal, seed = null, requireSave = false) {
   if (!validSteps(steps) || signal?.aborted) return { ok: false, index: 0, reason: 'invalid' }
   const host = document.createElement('div')
   host.inert = true
@@ -179,7 +184,17 @@ async function runChecks(html, steps, signal, seed = null) {
   const abort = () => closePreview(host)
   signal?.addEventListener('abort', abort, { once: true })
   try {
-    await stage(host, html, seed, null, null, false, steps)
+    const saved = await stage(host, html, seed, null, null, false, steps)
+    if (signal?.aborted) return { ok: false, index: 0, reason: 'runtime' }
+    if (saved !== undefined) {
+      try {
+        await stage(host, html, saved, null, null, false, steps, true)
+      } catch (error) {
+        return { ok: false, index: error.index ?? steps.length - 1, reason: 'restore' }
+      }
+    } else if (requireSave) {
+      return { ok: false, index: steps.length - 1, reason: 'restore' }
+    }
     return { ok: true }
   } catch (error) {
     return { ok: false, index: error.index ?? 0, reason: error.reason || 'runtime' }
@@ -190,7 +205,7 @@ async function runChecks(html, steps, signal, seed = null) {
   }
 }
 
-function previewBoot(token, raw, steps, run) {
+function previewBoot(token, raw, steps, restore, run) {
   const channel = new MessageChannel()
   const send = channel.port1.postMessage.bind(channel.port1)
   parent.postMessage(token, '*', [channel.port2])
@@ -200,6 +215,8 @@ function previewBoot(token, raw, steps, run) {
   }
   document.currentScript.remove()
   let ready = false
+  let testing = false
+  let saved
   const hasSnapshot = raw != null && raw !== 'null'
   window.loadState = (fallback) => (raw === undefined ? fallback : (JSON.parse(raw) ?? fallback))
   window.saveState = (value) => {
@@ -213,6 +230,7 @@ function previewBoot(token, raw, steps, run) {
       return
     }
     raw = data
+    if (testing && !restore) saved = data
     if (!steps) send({ type: 'save', data })
   }
   const fail = () => {
@@ -230,20 +248,21 @@ function previewBoot(token, raw, steps, run) {
         if (!content) return fail()
         if (steps) {
           try {
-            const reason = await run(steps, (index) => send({ type: 'step', index }))
+            testing = true
+            const reason = await run(steps, (index) => send({ type: 'step', index }), restore)
             if (reason) return send({ type: 'error', reason })
           } catch {
             return fail()
           }
         }
         ready = true
-        send({ type: 'ready' })
+        send({ type: 'ready', saved })
       }, 400),
     { once: true },
   )
 }
 
-function stage(host, html, snapshot, onSave, onSaveError, arrows = false, steps = null) {
+function stage(host, html, snapshot, onSave, onSaveError, arrows = false, steps = null, restore = false) {
   return new Promise((resolve, reject) => {
     const state = previewHosts.get(host) || {}
     previewHosts.set(host, state)
@@ -252,7 +271,7 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false, steps 
     const raw = JSON.stringify(snapshot ?? null)
     const policy =
       "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; worker-src 'none'"
-    const args = JSON.stringify([token, raw, steps]).replace(/</g, '\\u003c')
+    const args = JSON.stringify([token, raw, steps, restore]).replace(/</g, '\\u003c')
     const bootstrap =
       '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta http-equiv="Content-Security-Policy" content="' +
@@ -350,7 +369,7 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false, steps 
         if (steps) {
           state.cancel = null
           dispose()
-          return resolve()
+          return resolve(data.saved === undefined ? undefined : JSON.parse(data.saved))
         }
         clearTimeout(timer)
         state.cancel = null
