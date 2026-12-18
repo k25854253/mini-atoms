@@ -41,7 +41,151 @@ function localStore(key, valid = () => true) {
   return store
 }
 
-function previewBoot(token, raw) {
+function validSteps(steps) {
+  if (!Array.isArray(steps) || steps.length < 2 || steps.length > 10) return false
+  let acted = false
+  for (const step of steps) {
+    if (
+      !Array.isArray(step) ||
+      !step.every(
+        (x) => typeof x === 'string' && x.trim() && x.length <= 80 && !/[\u0000-\u001f]/.test(x),
+      )
+    )
+      return false
+    const [op, target, value] = step
+    if (!['fill', 'click', 'key', 'number', 'text', 'changed'].includes(op)) return false
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(target)) return false
+    if (op === 'key' && !/^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Enter|Space)$/.test(target))
+      return false
+    const hasValue = ['fill', 'number', 'text'].includes(op)
+    if (step.length !== (hasValue ? 3 : 2)) return false
+    if (op === 'number' && !/^[+-]?\d+(?:\.\d+)?$/.test(value)) return false
+    if (['fill', 'click', 'key'].includes(op)) acted = true
+    if (!acted) return false
+  }
+  return ['number', 'text', 'changed'].includes(steps.at(-1)[0])
+}
+
+// Serialized into the opaque test frame. Actions and expectations are data,
+// never JavaScript. The frame reports a status and step index only.
+async function exercise(steps, progress) {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 90))
+  function find(target) {
+    const matches = document.querySelectorAll('[data-check="' + target + '"], #' + target)
+    if (matches.length !== 1) return null
+    const el = matches[0]
+    if (el.closest('[hidden], [inert]') || !el.getClientRects().length) return null
+    if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+      return null
+    return el
+  }
+  function read(el) {
+    if (!el || el.matches('input,textarea,select')) return ''
+    return (el.innerText || '').replace(/\s+/g, ' ').trim()
+  }
+  function matches(text, op, value) {
+    if (op === 'text') return text.includes(value.trim())
+    // Never pass 12 on 112, on a line containing several metrics, or on a blank.
+    const normalized = text
+      .normalize('NFKC')
+      .replace(/−/g, '-')
+      .replace(/([+-])\s*(?:(?:\p{Sc}|[A-Z]{2,4}\$?|人民币)\s*)?(?=\d|\.\d)/giu, '$1')
+      .replace(/\(\s*\p{Sc}\s*([\d,.]+)\s*\)/gu, '-$1')
+    const parts = normalized.match(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[+-]?\.\d+/g)
+    return parts?.length === 1 && Number(parts[0].replace(/,/g, '')) === Number(value)
+  }
+  const initial = new Map()
+  const last = new Map()
+  for (const [op, target] of steps) {
+    if (['number', 'text', 'changed'].includes(op)) initial.set(target, read(find(target)))
+  }
+  for (const [index, [op, target, value]] of steps.entries()) {
+    progress(index)
+    const el = find(target)
+    if (op === 'key') {
+      const key = target === 'Space' ? ' ' : target
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key, code: target, bubbles: true, cancelable: true }),
+      )
+    } else if (op === 'fill' || op === 'click') {
+      if (!el) return 'missing'
+      if (
+        el.matches(':disabled,[aria-disabled="true"]') ||
+        getComputedStyle(el).pointerEvents === 'none'
+      )
+        return 'disabled'
+      if (op === 'click') {
+        if (
+          !el.matches(
+            'button, [role="button"], input[type="button"], input[type="checkbox"], input[type="radio"]',
+          )
+        )
+          return 'input'
+        el.click()
+      } else {
+        if (
+          !el.matches('input,textarea,select') ||
+          el.readOnly ||
+          el.matches('input[type="file"],input[type="password"]')
+        )
+          return 'input'
+        // React tracks instance writes. Invoke the native setter before dispatch.
+        const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set
+        if (!set) return 'input'
+        set.call(el, value)
+        if (!el.value && value) return 'input'
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        el.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+    } else {
+      // Wait briefly for asynchronous results or newly mounted controls.
+      for (let retry = 0; ; retry++) {
+        const result = find(target)
+        const text = read(result)
+        let reason
+        if (!result) reason = 'missing'
+        else if (op === 'changed') {
+          if (!text || text === initial.get(target)) reason = 'unchanged'
+        } else if (!matches(text, op, value)) reason = 'assert'
+        else if (matches(last.get(target) ?? initial.get(target), op, value)) reason = 'unchanged'
+        if (!reason) {
+          last.set(target, text)
+          break
+        }
+        if (retry >= 6) return reason
+        await settle()
+      }
+      continue
+    }
+    await settle()
+  }
+}
+
+// A disposable host gives each run its own channel and in-memory snapshot.
+// It has no path to the live project's storage, even on failure or abort.
+async function runChecks(html, steps, signal, seed = null) {
+  if (!validSteps(steps) || signal?.aborted) return { ok: false, index: 0, reason: 'invalid' }
+  const host = document.createElement('div')
+  host.inert = true
+  host.setAttribute('aria-hidden', 'true')
+  host.style.cssText =
+    'position:fixed;left:-2000px;top:0;width:960px;height:720px;opacity:0;pointer-events:none'
+  document.body.append(host)
+  const abort = () => closePreview(host)
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    await stage(host, html, seed, null, null, false, steps)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, index: error.index ?? 0, reason: error.reason || 'runtime' }
+  } finally {
+    signal?.removeEventListener('abort', abort)
+    closePreview(host)
+    host.remove()
+  }
+}
+
+function previewBoot(token, raw, steps, run) {
   const channel = new MessageChannel()
   const send = channel.port1.postMessage.bind(channel.port1)
   parent.postMessage(token, '*', [channel.port2])
@@ -54,7 +198,7 @@ function previewBoot(token, raw) {
   const hasSnapshot = raw != null && raw !== 'null'
   window.loadState = (fallback) => (raw === undefined ? fallback : (JSON.parse(raw) ?? fallback))
   window.saveState = (value) => {
-    if (!ready && hasSnapshot) return
+    if (!ready && hasSnapshot && !steps) return
     let data
     try {
       data = JSON.stringify(value)
@@ -64,7 +208,7 @@ function previewBoot(token, raw) {
       return
     }
     raw = data
-    send({ type: 'save', data })
+    if (!steps) send({ type: 'save', data })
   }
   const fail = () => {
     if (!ready) send({ type: 'error' })
@@ -75,10 +219,18 @@ function previewBoot(token, raw) {
   addEventListener(
     'load',
     () =>
-      setTimeout(() => {
+      setTimeout(async () => {
         const body = document.body
         const content = body && (body.innerText.trim() || body.querySelector('input,button,canvas,svg'))
         if (!content) return fail()
+        if (steps) {
+          try {
+            const reason = await run(steps, (index) => send({ type: 'step', index }))
+            if (reason) return send({ type: 'error', reason })
+          } catch {
+            return fail()
+          }
+        }
         ready = true
         send({ type: 'ready' })
       }, 400),
@@ -86,7 +238,7 @@ function previewBoot(token, raw) {
   )
 }
 
-function stage(host, html, snapshot, onSave, onSaveError, arrows = false) {
+function stage(host, html, snapshot, onSave, onSaveError, arrows = false, steps = null) {
   return new Promise((resolve, reject) => {
     const state = previewHosts.get(host) || {}
     previewHosts.set(host, state)
@@ -95,7 +247,7 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false) {
     const raw = JSON.stringify(snapshot ?? null)
     const policy =
       "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; worker-src 'none'"
-    const args = JSON.stringify([token, raw]).replace(/</g, '\\u003c')
+    const args = JSON.stringify([token, raw, steps]).replace(/</g, '\\u003c')
     const bootstrap =
       '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta http-equiv="Content-Security-Policy" content="' +
@@ -105,16 +257,19 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false) {
       previewBoot.toString() +
       ')(...' +
       args +
+      (steps ? ',' + exercise.toString() : '') +
       ')<\/script>'
     const frame = document.createElement('iframe')
     frame.setAttribute('sandbox', 'allow-scripts allow-forms')
     frame.referrerPolicy = 'no-referrer'
     frame.allow =
       "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
-    frame.title = '应用预览'
+    frame.title = steps ? '隔离功能测试' : '应用预览'
     frame.className = 'pending'
     frame.style.cssText = 'position:absolute;inset:0;opacity:0;pointer-events:none'
     frame.inert = true
+    if (steps) frame.style.height = '100%'
+    let index = 0
     let port,
       pending,
       committed = false,
@@ -150,11 +305,13 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false) {
       port?.close()
       frame.remove()
     }
-    function cancel(message = '预览已取消') {
+    function cancel(message = '预览已取消', reason = 'runtime') {
       if (disposed || committed) return
       state.cancel = null
       dispose()
-      reject(new Error(message))
+      const error = new Error(message)
+      if (steps) Object.assign(error, { reason, index })
+      reject(error)
     }
     function persist(data) {
       // A late edit in the old preview wins over a stale candidate.
@@ -163,7 +320,15 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false) {
     }
     function receive({ data }) {
       if (disposed || !data || frame.parentElement !== host) return
-      if (data.type === 'save' && typeof data.data === 'string' && data.data.length <= 400000) {
+      if (
+        steps &&
+        data.type === 'step' &&
+        Number.isInteger(data.index) &&
+        data.index >= 0 &&
+        data.index < steps.length
+      ) {
+        index = data.index
+      } else if (data.type === 'save' && typeof data.data === 'string' && data.data.length <= 400000) {
         if (committed) persist(data.data)
         else if (snapshot == null) pending = data.data // Never replace prior records during startup.
       } else if (data.type === 'saveError') {
@@ -172,8 +337,16 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false) {
         state.cancel?.('原应用有未保存的数据，请检查后重试。')
         onSaveError?.(warning)
       } else if (data.type === 'error') {
-        cancel('应用启动时发生错误或未显示内容，请重试。')
+        const reason = ['missing', 'input', 'disabled', 'assert', 'unchanged'].includes(data.reason)
+          ? data.reason
+          : 'runtime'
+        cancel('应用启动时发生错误或未显示内容，请重试。', reason)
       } else if (data.type === 'ready' && !committed) {
+        if (steps) {
+          state.cancel = null
+          dispose()
+          return resolve()
+        }
         clearTimeout(timer)
         state.cancel = null
         state.dispose?.()
@@ -203,7 +376,7 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false) {
       port = event.ports[0]
       port.onmessage = receive
     }
-    const timer = setTimeout(() => cancel('预览启动超时，请精简需求后重试。'), 6000)
+    const timer = setTimeout(() => cancel('预览启动超时，请精简需求后重试。', 'timeout'), 6000)
     state.cancel = cancel
     window.addEventListener('message', connect)
     frame.srcdoc = bootstrap + html.replace(/^[\s\S]*?<html\b[^>]*>\s*(?:<head\b[^>]*>)?/i, '')
