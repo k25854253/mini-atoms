@@ -85,3 +85,51 @@ test('the ZIP contains the identical complete project, including Unicode source,
   ])
     assert.throws(() => zip(changed))
 })
+
+test('visible output must change and match the expected numeric result after clicking', async () => {
+  const { context } = host()
+  let total = '0',
+    after = '7'
+  const visible = { closest: () => null, getClientRects: () => [{}], matches: () => false }
+  const output = {
+    ...visible,
+    get innerText() {
+      return total
+    },
+  }
+  const run = {
+    ...visible,
+    matches: (sel) => sel.startsWith('button'),
+    click: () => {
+      total = after
+    },
+  }
+  context.document = { querySelectorAll: (sel) => (sel.includes('"total"') ? [output] : [run]) }
+  context.getComputedStyle = () => ({ pointerEvents: 'auto' })
+  context.setTimeout = (fn) => fn()
+  const scenario = [
+    ['click', 'run'],
+    ['number', 'total', '7'],
+  ]
+  const check = () => context.exercise(scenario, () => {})
+  assert.ok(context.validSteps(scenario))
+  assert.equal(await check(), undefined)
+  assert.equal(await check(), 'unchanged')
+  for (after of ['17', '-7', '7.1', '7 / 10']) assert.equal(await check(), 'assert')
+  after = '7.00 元'
+  assert.equal(await check(), undefined)
+  assert.equal(
+    context.validSteps([
+      ['click', 'a]'],
+      ['changed', 'result'],
+    ]),
+    false,
+  )
+  assert.equal(
+    context.validSteps([
+      ['key', 'ArrowUp'],
+      ['changed', 'board'],
+    ]),
+    true,
+  )
+})
