@@ -389,3 +389,26 @@ test('an unusable first plan gets one simpler independent attempt before coding'
   assert.notEqual(calls[0].messages[0].content, calls[1].messages[0].content)
   assert.equal(calls[0].messages[1].content, calls[1].messages[1].content)
 })
+
+test('replans a copy of initial values before writing code without dropping genuine transitions', async () => {
+  const prompt = '每月 30 天，每日 1.44 元，共 43.2 元。支持新增支出和查看已用总计。'
+  const initial = [
+    ['fill', 'days', '30'],
+    ['fill', 'daily', '1.44'],
+    ['click', 'calculate'],
+    ['number', 'budget', '43.20'],
+  ]
+  const alternate = [...initial, ...steps]
+  for (const [proposals, expected] of [
+    [[initial, steps], steps],
+    [[initial, initial], null],
+    [[alternate], alternate],
+    [[steps], steps],
+  ]) {
+    const { invoke, calls } = api([...proposals.map((plan) => JSON.stringify(plan)), answer])
+    const result = await (await invoke({ verify: true, prompt })).json()
+    assert.deepEqual(result.checks, expected)
+    assert.equal(calls.length, proposals.length + 1)
+    assert.ok(isProject(result.files))
+  }
+})
