@@ -141,7 +141,7 @@ function showStorageStatus() {
 }
 function composer(home = false) {
   return `<form class="composer" id="composer"><textarea id="prompt" rows="3" aria-describedby="privacy" aria-label="${home ? '应用需求' : '修改需求'}" placeholder="${home ? '描述你想做的应用，比如「带分类统计的记账本」' : '继续描述你想修改的内容…'}" maxlength="800" spellcheck="false"></textarea><div class="tools"><button type="button" data-a="help" class="mode" title="使用说明">${i('cube', 16)}Workers AI ${i('info', 14)}</button><button type="submit" class="primary">${i('send', home ? 18 : 16)}${home ? '生成应用' : '发送'}</button></div></form>
-  <small id="privacy">${home ? '需求会发送至 Workers AI' : '修改需求和当前代码会发送至 Workers AI'}，请勿输入敏感信息。</small>`
+  <small id="privacy">${home ? '需求会发送至 Workers AI' : '需求、当前代码和测试步骤会发送至 Workers AI'}，请勿输入敏感信息。</small>`
 }
 function home() {
   p = null
@@ -153,7 +153,7 @@ function home() {
   <div class="storage-warning" role="alert"></div>
   <section class="start"><div class="orb"><img src="atom.svg" alt=""></div>
    <h1>今天想做点<span>什么应用？</span></h1>
-   <p>一句话生成 React + Vite 多文件项目，在线试用、对话修改、下载源码。</p>
+   <p>生成 React + Vite 多文件项目，自动试用并验证，失败时尝试修复一次。</p>
    ${composer(true)}
    <div class="quicklist">${Object.entries(types)
      .map(
@@ -268,13 +268,42 @@ function updateDownload() {
   button.setAttribute('aria-label', button.title)
   button.innerHTML = i('download', 17) + '<span>' + (project ? '下载 ZIP' : '下载 HTML') + '</span>'
 }
+function describeStep([op, name, value]) {
+  switch (op) {
+    case 'fill':
+      return '在 ' + name + ' 输入「' + value + '」'
+    case 'click':
+      return '点击 ' + name
+    case 'key':
+      return '按下 ' + name
+    case 'number':
+      return '核对 ' + name + ' 等于 ' + value
+    case 'text':
+      return '核对 ' + name + ' 包含「' + value + '」'
+    case 'changed':
+      return '核对 ' + name + ' 已改变'
+  }
+}
+function evidence(version, current) {
+  if (!validSteps(version.checks)) return ''
+  const { checks, repaired, boardSize, restored } = version
+  const edit =
+    current && !boardSize
+      ? '<label><input id="renew" type="checkbox">下次修改时重新设计用例</label>'
+      : ''
+  return `<details class="evidence"><summary>${restored ? '原版本验证记录' : repaired ? '修复后复测通过' : '功能验证通过'} · ${checks.length} 步</summary>
+    ${repaired ? '<div>' + esc(repaired) + '</div>' : ''}
+    ${boardSize ? '<div>测试棋盘第一行放置两个 2，其余为空。</div>' : ''}
+    <ol>${checks.map((step) => '<li>' + esc(describeStep(step)) + '</li>').join('')}</ol>
+    ${edit}</details>`
+}
 function feed() {
   const v = p.versions.length
   $('.sugs').innerHTML = suggestions()
   const rows = p.versions
     .map(
       (r, ix) =>
-        `<div class="user">${esc(r.prompt)}</div><div class="reply"><div class="by"><img src="atom.svg" alt=""> Mini Atoms</div><p>${esc(r.summary)}</p><button class="actioncard" data-a="${ix === v - 1 ? 'preview' : 'confirmRestore'}" data-val="${ix}"><span class="box">${i('file', 18)}</span><b class="truncate">${esc(p.name)}</b><span class="version">V${ix + 1}</span>${ix === v - 1 ? '<strong class="right run">运行中</strong>' : '<span class="right" title="恢复这个版本">' + i('history', 16) + '</span>'}</button></div>`,
+        `<div class="user">${esc(r.prompt)}</div><div class="reply"><div class="by"><img src="atom.svg" alt=""> Mini Atoms</div><p>${esc(r.summary)}</p>${evidence(r, ix === v - 1)}<button class="actioncard" data-a="${ix === v - 1 ? 'preview' : 'confirmRestore'}" data-val="${ix}"><span class="box">${i('file', 18)}</span><b class="truncate">${esc(p.name)}</b><span class="version">V${ix + 1}</span>${ix === v - 1 ? '<strong class="right run">运行中</strong>' : '<span class="right" title="恢复这个版本">' + i('history', 16) + '</span>'}</button></div>`,
     )
     .join('')
 
@@ -355,7 +384,7 @@ function help() {
     `<p>输入一个需求，或点击示例后按「生成应用」。适合计算器、记录表和小看板等单页工具，暂不支持外部数据、登录和服务器端功能。</p>
  <p>选择「2048 数字合并」后，可用键盘方向键、滑动或下方箭头操作。每步先合并再补一个数字，无效移动不补数。修改旧版时可输入「修复 2048 的方向和合并，保留进度」。</p>
  <p>试试 SLO 计算器，添加 12 和 18 分钟两笔中断，刷新页面。追加「增加 99.95% 和 99.99% 的预算对比」，再从版本历史恢复 V1。</p>
- <p>生成时会把需求和当前代码发送给 Workers AI。请勿输入敏感信息。启动检查只能发现部分问题，请确认计算结果。</p>
+ <p>功能验证会在独立的测试页面里试用一条流程，不会读写你的记录。测试失败时用同一用例修复、复测一次。没有可执行用例时会注明仅通过启动检查。请确认测试预期和实际结果。遇到功能变更，可展开上一版的验证详情，勾选「下次修改时重新设计用例」。</p>
  <p>切到「代码」即可按文件浏览或复制源码。点击「下载 ZIP」获得完整 React + Vite 项目。解压后检查源码，再运行 <code>npm install</code> 和 <code>npm run dev</code>。旧版 HTML 项目可继续使用，首次修改将生成多文件版本。</p>
  <p>项目和记录保存在此浏览器，清除站点数据后会丢失。下载内容不包含当前记录。按 Enter 发送，Shift + Enter 换行。</p>`,
   )
@@ -478,7 +507,9 @@ function notice(message, error = false) {
 }
 function lock(on) {
   busy = on
-  document.querySelectorAll('#app button,#prompt,#file-picker').forEach((el) => (el.disabled = on))
+  document
+    .querySelectorAll('#app button,#prompt,#file-picker,#renew')
+    .forEach((el) => (el.disabled = on))
   $('#composer').setAttribute('aria-busy', String(on))
   if (!on) $('.hint')?.classList.remove('waiting')
 }
@@ -546,7 +577,7 @@ async function mountPreview() {
     if (session === epoch) lock(false)
   }
 }
-async function generate(prompt, previous) {
+async function generate(prompt, previous, checks, failure) {
   const controller = new AbortController()
   request = controller
   const timer = setTimeout(() => controller.abort(), 85000)
@@ -554,7 +585,14 @@ async function generate(prompt, previous) {
     const res = await fetch('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, baseFiles: previous?.files, baseHtml: previous?.html }),
+      body: JSON.stringify({
+        prompt,
+        baseFiles: previous?.files,
+        baseHtml: previous?.html,
+        verify: true,
+        checks,
+        failure,
+      }),
       signal: controller.signal,
     })
     const result = await res.json().catch(() => ({}))
@@ -570,18 +608,94 @@ async function generate(prompt, previous) {
     if (request === controller) request = null
   }
 }
+function issueText(result) {
+  const message = {
+    missing: '找不到指定控件或结果',
+    disabled: '控件不可用',
+    input: '控件类型或输入值不匹配',
+    assert: '结果不符合预期',
+    unchanged: '操作后结果未按预期改变',
+    runtime: '试运行出错',
+    compile: '项目编译失败',
+    timeout: '验证超时',
+    invalid: '用例格式不正确',
+  }
+  return '第 ' + (result.index + 1) + ' 步' + (message[result.reason] || '未通过')
+}
+
+// A candidate never receives the live records during testing. Keep the first
+// plan and seed outside the repair response so a retry cannot relax the check.
+async function checkedCandidate(prompt, previous, session) {
+  const reuse =
+    previous && !previous.boardSize && !$('#renew')?.checked && validSteps(previous.checks)
+      ? previous.checks
+      : undefined
+  let candidate = await generate(prompt, previous, reuse)
+  if (session !== epoch) return
+  const steps = candidate.boardSize ? candidate.checks : reuse || candidate.checks
+  if (!steps) return candidate
+  if (!validSteps(steps)) throw new Error('验收用例格式错误，请重试。')
+  const boardSize = candidate.boardSize
+  let seed = null
+  if (boardSize) {
+    if (![3, 4, 5, 6].includes(boardSize)) throw new Error('测试棋盘尺寸不正确。')
+    seed = { board: [2, 2, ...Array(boardSize ** 2 - 2).fill(0)], score: 0 }
+  }
+  let repaired
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController()
+    request = controller
+    notice((attempt ? '正在复测原用例' : '正在隔离环境中验证功能') + ' · ' + steps.length + ' 步…')
+    let outcome
+    try {
+      const html = await MiniProject.preview(candidate.files)
+      if (session !== epoch) return
+      outcome = await runChecks(html, steps, controller.signal, seed)
+    } catch {
+      outcome = { ok: false, index: 0, reason: 'compile' }
+    } finally {
+      if (request === controller) request = null
+    }
+    if (session !== epoch) return
+    if (outcome.ok) return { ...candidate, checks: steps, boardSize, repaired }
+    const reason = issueText(outcome)
+    if (attempt === 1)
+      throw new Error(
+        '修复后复测未通过，' +
+          reason +
+          '。' +
+          describeStep(steps[outcome.index]) +
+          '。请确认需求或调整用例。',
+      )
+    repaired = '首次验证' + reason + '，已自动修复并用相同步骤复测。'
+    notice(reason + '，正在自动修复（1/1）…')
+    candidate = await generate(prompt, candidate, steps, {
+      index: outcome.index,
+      reason: outcome.reason,
+    })
+    if (session !== epoch) return
+  }
+}
 async function commitVersion(prompt, restoreIndex) {
   if (busy) return
   const session = epoch,
     first = !p,
     restoring = restoreIndex !== undefined
   lock(true)
-  notice(restoring ? '正在检查历史版本…' : 'Workers AI 正在生成 React 项目，可能需要几十秒…')
+  notice(restoring ? '正在检查历史版本…' : '正在准备测试用例并生成 React 项目，可能需要几十秒…')
   try {
-    const result = restoring ? p.versions[restoreIndex] : await generate(prompt, first ? null : last())
+    const result = restoring
+      ? p.versions[restoreIndex]
+      : await checkedCandidate(prompt, first ? null : last(), session)
     if (session !== epoch) return
     const { files, html, attempts } = result
     const version = files ? { files } : { html }
+    if (validSteps(result.checks)) {
+      version.checks = result.checks
+      version.boardSize = result.boardSize
+      if (restoring) version.restored = true
+      else version.repaired = result.repaired
+    }
     if (first) {
       const kind = Object.keys(types).find((k) => types[k].prompt === prompt) || 'custom'
       p = {
@@ -605,7 +719,9 @@ async function commitVersion(prompt, restoreIndex) {
     const summary = restoring
       ? '已恢复 V' + (restoreIndex + 1) + ' 的代码，继续使用当前数据。'
       : tileNote +
-        (attempts === 2 ? '重试成功。' : '') +
+        (attempts === 2 ? '结构检查重试成功。' : '') +
+        (version.repaired ? '首次验证未通过，已自动修复并复测通过。' : '') +
+        (version.checks ? '' : '未获得可执行的功能用例，本次仅做启动检查。') +
         `React + Vite 项目已通过启动检查。切到「代码」查看 ${Object.keys(files).length} 个文件。`
     p.t = Date.now()
     p.versions.push({ ...version, prompt, summary, t: p.t })
