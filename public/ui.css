@@ -498,6 +498,8 @@ p {
   color: #6d57dc;
 }
 .version {
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 0.8rem;
   line-height: 1.4;
   background: #efedff;
@@ -1328,4 +1330,33 @@ dialog[open] {
   place-items: center;
   color: #6450ca;
   font-size: 14px;
+}
+
+.evidence {
+  margin: 0 0 12px;
+  font-size: 0.85rem;
+  border-radius: 12px;
+  background: #f2faf7;
+  color: #345a52;
+  border: 1px solid #d6eee5;
+  padding: 9px 12px;
+}
+.evidence summary {
+  color: #106c51;
+  font-weight: 630;
+  cursor: pointer;
+}
+.evidence ol {
+  margin: 6px 0;
+  padding-left: 1.35em;
+}
+.evidence label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.evidence input {
+  accent-color: #106c51;
+  margin: 0;
 }
