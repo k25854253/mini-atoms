@@ -112,7 +112,7 @@ ${['score', 'best', metric, 'goal'].map((key) => '      ' + (rows.get(key) || '<
 `
 }
 
-export async function puzzleProject({ data, id }, env) {
+export async function puzzleProject({ data, id, verify }, env) {
   const old = data.previousFiles || {}
   const stored = parse(old['src/App.jsx']?.match(/^\/\/ @puzzle (.+)$/m)?.[1])
   const prior = config(stored)
@@ -169,14 +169,28 @@ export async function puzzleProject({ data, id }, env) {
   const files = createProject(
     {
       'src/App.jsx': '// @puzzle ' + settings + '\n' + game.replace('__SETTINGS__', () => settings),
-      'src/Panel.jsx': panel(text, metric),
+      'src/Panel.jsx': panel(text, metric).replace(
+        /<strong>\s*\{score\}/,
+        '<strong data-check="score">{score}',
+      ),
       'src/styles.css': styles,
       'src/engine.js': engineSource,
     },
     id,
   )
+  // Use the same disposable browser runner with a deterministic starting row.
+  // The live board and its random generator are never touched by the check.
   return {
     files,
+    ...(verify
+      ? {
+          checks: [
+            ['key', 'ArrowLeft'],
+            ['number', 'score', '4'],
+          ],
+          boardSize: options.size,
+        }
+      : {}),
     attempts: 1,
     mode: raw || text.includes('<strong>{score}</strong>') ? 'puzzle' : 'puzzle-default',
   }
