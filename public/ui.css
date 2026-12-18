@@ -1360,3 +1360,41 @@ dialog[open] {
   accent-color: #106c51;
   margin: 0;
 }
+
+.hint .try-draft {
+  display: flex;
+  margin: 8px auto 0;
+  color: #5540ba;
+  font-weight: 600;
+}
+dialog:has(.trial-frame) {
+  width: min(1000px, calc(100vw - 24px));
+  max-height: 94dvh;
+}
+dialog:has(.trial-frame) .dcontent {
+  padding: 0 clamp(12px, 3vw, 24px) 16px;
+}
+.trial-warning {
+  background: #fff7eb;
+  color: #8d4612;
+  border: 1px solid #ffdfad;
+  border-radius: 10px;
+  font-size: 0.89rem;
+  line-height: 1.55;
+  padding: 9px 13px;
+}
+.trial-frame {
+  position: relative;
+  background: #fafaff;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  height: clamp(220px, 60dvh, 680px);
+  margin: 12px 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.trial-frame iframe {
+  height: 100%;
+  min-height: 0;
+}
