@@ -68,7 +68,8 @@ test('standalone export keeps records out and its bootstrap parses', () => {
 
 test('the ZIP contains the identical complete project, including Unicode source, without records', async () => {
   const files = createProject({
-    'src/App.jsx': "import Panel from './Panel.jsx'\nexport default function App(){return <Panel/>}",
+    'src/App.jsx':
+      "import Panel from './Panel.jsx'\nexport default function App(){return <Panel/>}",
     'src/Panel.jsx': 'export default function Panel(){return <button>计数</button>}',
     'src/styles.css': 'button{color:blue}',
   })
@@ -175,12 +176,14 @@ test('restoring a snapshot rechecks only final values without repeating user act
     querySelectorAll(sel) {
       const name = sel.split('"')[1]
       assert.ok(name in results, 'reload must not replay actions or earlier expectations')
-      return [{
-        closest: () => null,
-        getClientRects: () => [{}],
-        matches: () => false,
-        innerText: results[name],
-      }]
+      return [
+        {
+          closest: () => null,
+          getClientRects: () => [{}],
+          matches: () => false,
+          innerText: results[name],
+        },
+      ]
     },
   }
   context.setTimeout = (fn) => fn()
@@ -202,4 +205,99 @@ test('restoring a snapshot rechecks only final values without repeating user act
   results.balance = '43.2'
   assert.equal(await reload(), 'assert')
   assert.equal(checked.at(-1), 4)
+})
+
+function listScenario() {
+  const { context } = host()
+  const task = '提交申请'
+  const steps = [
+    ['fill', 'name', task],
+    ['click', 'add'],
+    ['text', 'items', task],
+  ]
+  const visible = {
+    closest: () => null,
+    getClientRects: () => [{}],
+    matches: () => false,
+    checkVisibility: () => true,
+  }
+  let value = ''
+  const input = Object.create({
+    ...visible,
+    set value(text) {
+      value = text
+    },
+    get value() {
+      return value
+    },
+    matches: (selector) => selector.startsWith('input,textarea'),
+    dispatchEvent() {},
+  })
+  const rows = []
+  const list = { ...visible, querySelectorAll: () => rows, matches: (s) => s.startsWith('ul') }
+  const add = {
+    ...visible,
+    matches: (s) => s.startsWith('button'),
+    click: () => rows.push({ ...visible, text: value }),
+  }
+  const controls = { name: [input], add: [add], items: [] }
+  const lists = [list]
+  context.document = {
+    querySelectorAll: (s) => (s.startsWith('ul') ? lists : controls[s.split('"')[1]]),
+    createTreeWalker(row) {
+      let pending = true
+      return {
+        currentNode: { nodeValue: row.text, parentElement: row },
+        nextNode() {
+          const active = pending
+          pending = false
+          return active
+        },
+      }
+    },
+  }
+  context.NodeFilter = { SHOW_TEXT: 4 }
+  context.Event = class {}
+  context.getComputedStyle = () => ({ pointerEvents: 'auto' })
+  context.setTimeout = (fn) => fn()
+  return {
+    rows,
+    list,
+    lists,
+    add,
+    controls,
+    task,
+    check: (restore = false, saved = true) =>
+      context.exercise(
+        steps,
+        () => {},
+        restore,
+        () => saved,
+      ),
+  }
+}
+
+test('a list with no forwarded marker must contain the new visible entry after reload', async () => {
+  const { rows, task, check } = listScenario()
+  assert.equal(await check(), undefined)
+  assert.equal(rows[0].text, task)
+  assert.equal(await check(true), undefined)
+  assert.equal(rows.length, 1)
+  rows.length = 0
+  assert.equal(await check(true), 'missing')
+  assert.equal(await check(false, false), 'restore')
+})
+
+test('an ambiguous list, an invisible row or a pre-existing entry cannot pass', async () => {
+  const ambiguous = listScenario()
+  ambiguous.lists.push(ambiguous.list)
+  assert.equal(await ambiguous.check(), 'missing')
+  const stale = listScenario()
+  stale.rows.push({ ...stale.list, text: stale.task })
+  assert.equal(await stale.check(), 'unchanged')
+  const hidden = listScenario()
+  hidden.controls.items.push(hidden.list)
+  hidden.add.click = () =>
+    hidden.rows.push({ ...hidden.list, text: hidden.task, checkVisibility: () => false })
+  assert.equal(await hidden.check(), 'assert')
 })
