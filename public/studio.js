@@ -67,6 +67,14 @@ const icon = (act, id, tip, cl = '') =>
 const brand = `<button class="brand" data-a="home" title="返回首页"><img alt="" src="atom.svg"><span>Mini Atoms</span></button>`
 
 const types = {
+  tiles: {
+    name: '2048 数字合并',
+    color: '#147f76',
+    icon: 'board',
+    prompt:
+      '做一个 2048 数字合并游戏，4×4 棋盘，支持方向键、触屏滑动、计分、撤销和重新开始。用薄荷绿主题。',
+    tags: ['改成深色主题，保留当前进度', '修复方向和合并逻辑，保留已有得分'],
+  },
   slo: {
     name: 'SLO 计算器',
     color: '#0c988b',
@@ -243,8 +251,8 @@ function go(id) {
 }
 
 function suggestions() {
-  return meta(p)
-    .tags.map(
+  return (last()?.files?.['src/engine.js'] ? types.tiles : meta(p)).tags
+    .map(
       (tag) =>
         `<button class="tag" data-a="tag" data-val="${esc(tag)}">${i('plus', 13)}${esc(tag)}</button>`,
     )
@@ -262,6 +270,7 @@ function updateDownload() {
 }
 function feed() {
   const v = p.versions.length
+  $('.sugs').innerHTML = suggestions()
   const rows = p.versions
     .map(
       (r, ix) =>
@@ -344,6 +353,7 @@ function help() {
   dialog(
     '使用说明',
     `<p>输入一个需求，或点击示例后按「生成应用」。适合计算器、记录表和小看板等单页工具，暂不支持外部数据、登录和服务器端功能。</p>
+ <p>选择「2048 数字合并」后，可用键盘方向键、滑动或下方箭头操作。每步先合并再补一个数字，无效移动不补数。修改旧版时可输入「修复 2048 的方向和合并，保留进度」。</p>
  <p>试试 SLO 计算器，添加 12 和 18 分钟两笔中断，刷新页面。追加「增加 99.95% 和 99.99% 的预算对比」，再从版本历史恢复 V1。</p>
  <p>生成时会把需求和当前代码发送给 Workers AI。请勿输入敏感信息。启动检查只能发现部分问题，请确认计算结果。</p>
  <p>切到「代码」即可按文件浏览或复制源码。点击「下载 ZIP」获得完整 React + Vite 项目。解压后检查源码，再运行 <code>npm install</code> 和 <code>npm run dev</code>。旧版 HTML 项目可继续使用，首次修改将生成多文件版本。</p>
@@ -514,6 +524,7 @@ async function testPage(owner, version) {
         showStorageStatus()
       }
     },
+    Boolean(version.files?.['src/engine.js']),
   )
 }
 async function mountPreview() {
@@ -585,9 +596,16 @@ async function commitVersion(prompt, restoreIndex) {
     }
     await testPage(p, version)
     if (session !== epoch) return
+    const tileNote =
+      result.mode === 'puzzle-default'
+        ? '模型未返回可用设计，已采用默认棋盘。'
+        : result.mode === 'puzzle'
+          ? '已组合 AI 设计与数字合并引擎，四向移动与合并自检通过。'
+          : ''
     const summary = restoring
       ? '已恢复 V' + (restoreIndex + 1) + ' 的代码，继续使用当前数据。'
-      : (attempts === 2 ? '重试成功。' : '') +
+      : tileNote +
+        (attempts === 2 ? '重试成功。' : '') +
         `React + Vite 项目已通过启动检查。切到「代码」查看 ${Object.keys(files).length} 个文件。`
     p.t = Date.now()
     p.versions.push({ ...version, prompt, summary, t: p.t })
