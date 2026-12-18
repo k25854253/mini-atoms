@@ -133,3 +133,37 @@ test('visible output must change and match the expected numeric result after cli
     true,
   )
 })
+
+test('allow an unchanged baseline only when another expected result changes', async () => {
+  const { context } = host()
+  const visible = { closest: () => null, getClientRects: () => [{}], matches: () => false }
+  const controls = {
+    limit: { ...visible, innerText: '43.20' },
+    remaining: { ...visible, innerText: '43.20' },
+    calculate: { ...visible, matches: (s) => s.startsWith('button'), click() {} },
+    record: {
+      ...visible,
+      matches: (s) => s.startsWith('button'),
+      click() {
+        controls.remaining.innerText = '33.20'
+      },
+    },
+  }
+  context.document = { querySelectorAll: (s) => [controls[s.split('"')[1]]] }
+  context.getComputedStyle = () => ({ pointerEvents: 'auto' })
+  context.setTimeout = (fn) => fn()
+  const steps = [
+    ['click', 'calculate'],
+    ['number', 'limit', '43.2'],
+    ['click', 'record'],
+    ['number', 'remaining', '33.2'],
+  ]
+  const check = () => context.exercise(steps, () => {})
+  assert.equal(await check(), undefined)
+  assert.equal(await check(), 'unchanged')
+  controls.limit.innerText = '45'
+  assert.equal(await check(), 'assert')
+  controls.limit.innerText = '43.2'
+  steps[1] = ['changed', 'limit']
+  assert.equal(await check(), 'unchanged')
+})
