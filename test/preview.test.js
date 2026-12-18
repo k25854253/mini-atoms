@@ -167,3 +167,39 @@ test('allow an unchanged baseline only when another expected result changes', as
   steps[1] = ['changed', 'limit']
   assert.equal(await check(), 'unchanged')
 })
+
+test('restoring a snapshot rechecks only final values without repeating user actions', async () => {
+  const { context } = host()
+  const results = { total: '10', balance: '33.20' }
+  context.document = {
+    querySelectorAll(sel) {
+      const name = sel.split('"')[1]
+      assert.ok(name in results, 'reload must not replay actions or earlier expectations')
+      return [{
+        closest: () => null,
+        getClientRects: () => [{}],
+        matches: () => false,
+        innerText: results[name],
+      }]
+    },
+  }
+  context.setTimeout = (fn) => fn()
+  const steps = [
+    ['click', 'clear'],
+    ['number', 'total', '0'],
+    ['click', 'add'],
+    ['number', 'total', '10'],
+    ['number', 'balance', '33.2'],
+  ]
+  const checked = []
+  const reload = () => context.exercise(steps, (index) => checked.push(index), true)
+  assert.equal(await reload(), undefined)
+  assert.deepEqual(checked, [3, 4])
+  results.total = '0'
+  assert.equal(await reload(), 'assert')
+  assert.equal(checked.at(-1), 3)
+  results.total = '10.00'
+  results.balance = '43.2'
+  assert.equal(await reload(), 'assert')
+  assert.equal(checked.at(-1), 4)
+})
