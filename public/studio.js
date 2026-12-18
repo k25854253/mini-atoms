@@ -97,6 +97,14 @@ const types = {
     prompt: '做一个 25 分钟专注、5 分钟休息的番茄钟，支持暂停和重置，记住累计完成次数。',
     tags: ['添加任务清单', '专注改为 45 分钟'],
   },
+  todo: {
+    name: '待办清单',
+    color: '#247268',
+    icon: 'check',
+    prompt:
+      '做一个待办清单，可以添加任务、勾选完成、删除任务，支持筛选全部、未完成和已完成，刷新后保留任务和完成状态。',
+    tags: ['增加任务编辑功能', '显示未完成任务数量'],
+  },
   board: {
     name: '任务看板',
     color: '#3878e8',
@@ -137,7 +145,8 @@ function showStorageStatus() {
   const message = [storage.error, appWarnings.get(p)].filter(Boolean).join(' ')
   $('.storage-warning').textContent = message
   const status = $('.saved')
-  if (status) status.innerHTML = message ? i('info', 15) + '未保存' : i('check', 15) + '已保存到本机'
+  if (status)
+    status.innerHTML = message ? i('info', 15) + '未保存' : i('check', 15) + '已保存到本机'
 }
 function composer(home = false) {
   return `<form class="composer" id="composer"><textarea id="prompt" rows="3" aria-describedby="privacy" aria-label="${home ? '应用需求' : '修改需求'}" placeholder="${home ? '描述你想做的应用，比如「带分类统计的记账本」' : '继续描述你想修改的内容…'}" maxlength="800" spellcheck="false"></textarea><div class="tools"><button type="button" data-a="help" class="mode" title="使用说明">${i('cube', 16)}Workers AI ${i('info', 14)}</button><button type="submit" class="primary">${i('send', home ? 18 : 16)}${home ? '生成应用' : '发送'}</button></div></form>
@@ -344,7 +353,39 @@ function scrollChat() {
   const el = $('.feed')
   if (el) el.scrollTop = el.scrollHeight
 }
+// A failed interaction can still leave a runnable candidate. Keep its
+// isolated preview outside projects, history, storage and the real iframe.
+let draft = null
+function closeDraftFrame() {
+  const host = modal.querySelector('.trial-frame')
+  if (host) closePreview(host)
+}
+modal.addEventListener('close', () => {
+  if (!modal.open) closeDraftFrame()
+})
+async function openDraft() {
+  if (!draft || busy) return
+  const trial = draft
+  dialog(
+    '试用草稿',
+    `<div class="trial-warning" role="alert"><strong>功能验证未通过</strong> · ${esc(trial.detail)}
+    <div>此预览与项目隔离，关闭后不会保存试用数据。</div></div>
+    <div class="trial-frame"></div>
+    <button class="outline" data-a="backToPrompt">返回修改需求</button>`,
+  )
+  const host = modal.querySelector('.trial-frame')
+  try {
+    const html = await MiniProject.preview(trial.files)
+    if (trial !== draft || !modal.open || !host.isConnected) return
+    await stage(host, html, null, null, null)
+    const frame = host.querySelector('iframe')
+    if (frame) frame.title = '草稿预览'
+  } catch {
+    if (modal.open && host.isConnected) host.textContent = '草稿无法启动，请返回修改需求。'
+  }
+}
 function dialog(title, body) {
+  closeDraftFrame()
   modal.innerHTML = `<div class="dhead"><h2 id="modalTitle">${esc(title)}</h2>${icon('close', 'x', '关闭')}</div><div class="dcontent">${body}</div>`
   modal.setAttribute('aria-labelledby', 'modalTitle')
   if (!modal.open) modal.showModal()
@@ -384,7 +425,7 @@ function help() {
     `<p>输入一个需求，或点击示例后按「生成应用」。适合计算器、记录表和小看板等单页工具，暂不支持外部数据、登录和服务器端功能。</p>
  <p>选择「2048 数字合并」后，可用键盘方向键、滑动或下方箭头操作。每步先合并再补一个数字，无效移动不补数。修改旧版时可输入「修复 2048 的方向和合并，保留进度」。</p>
  <p>试试 SLO 计算器，添加 12 和 18 分钟两笔中断，刷新页面。追加「增加 99.95% 和 99.99% 的预算对比」，再从版本历史恢复 V1。</p>
- <p>功能验证会在独立的测试页面里试用一条流程，不会读写你的记录。测试失败时用同一用例修复、复测一次。没有可执行用例时会注明仅通过启动检查。请确认测试预期和实际结果。遇到功能变更，可展开上一版的验证详情，勾选「下次修改时重新设计用例」。</p>
+ <p>功能验证会在独立的测试页面里试用一条流程，不会读写你的记录。测试失败时用同一用例修复、复测一次。复测未通过时，可运行的草稿支持临时试用，不写入项目和版本。没有可执行用例时会注明仅通过启动检查。请确认测试预期和实际结果。遇到功能变更，可展开上一版的验证详情，勾选「下次修改时重新设计用例」。</p>
  <p>切到「代码」即可按文件浏览或复制源码。点击「下载 ZIP」获得完整 React + Vite 项目。解压后检查源码，再运行 <code>npm install</code> 和 <code>npm run dev</code>。旧版 HTML 项目可继续使用，首次修改将生成多文件版本。</p>
  <p>项目和记录保存在此浏览器，清除站点数据后会丢失。下载内容不包含当前记录。按 Enter 发送，Shift + Enter 换行。</p>`,
   )
@@ -433,7 +474,11 @@ function showFiles() {
     .map((path) => `<option value="${esc(path)}">${esc(path)}</option>`)
     .join('')
   displayFile(
-    paths.includes(selectedFile) ? selectedFile : src.includes('src/App.jsx') ? 'src/App.jsx' : paths[0],
+    paths.includes(selectedFile)
+      ? selectedFile
+      : src.includes('src/App.jsx')
+        ? 'src/App.jsx'
+        : paths[0],
   )
 }
 document.addEventListener('change', (e) => {
@@ -514,6 +559,7 @@ function lock(on) {
   if (!on) $('.hint')?.classList.remove('waiting')
 }
 function route() {
+  draft = null
   epoch++
   selectedFile = ''
   request?.abort()
@@ -642,7 +688,7 @@ async function checkedCandidate(prompt, previous, session) {
     if (![3, 4, 5, 6].includes(boardSize)) throw new Error('测试棋盘尺寸不正确。')
     seed = { board: [2, 2, ...Array(boardSize ** 2 - 2).fill(0)], score: 0 }
   }
-  let repaired
+  let repaired, trial
   let requireSave = false
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController()
@@ -662,25 +708,27 @@ async function checkedCandidate(prompt, previous, session) {
     if (outcome.ok) return { ...candidate, checks: steps, boardSize, repaired }
     requireSave = outcome.reason === 'restore'
     const reason = issueText(outcome)
-    if (attempt === 1)
-      throw new Error(
-        '修复后复测未通过，' +
-          reason +
-          '。' +
-          describeStep(steps[outcome.index]) +
-          '。请确认需求或调整用例。',
-      )
+    const detail = reason + '。' + describeStep(steps[outcome.index]) + '。'
+    if (['missing', 'input', 'disabled', 'unchanged', 'assert', 'restore'].includes(outcome.reason))
+      trial = { files: candidate.files, detail }
+    if (attempt === 1) throw Object.assign(new Error('修复后复测未通过，' + detail), { trial })
     repaired = '首次验证' + reason + '，已自动修复并用相同步骤复测。'
     notice(reason + '，正在自动修复（1/1）…')
-    candidate = await generate(prompt, candidate, steps, {
-      index: outcome.index,
-      reason: outcome.reason,
-    })
+    try {
+      candidate = await generate(prompt, candidate, steps, {
+        index: outcome.index,
+        reason: outcome.reason,
+      })
+    } catch (error) {
+      if (trial) error.trial = trial
+      throw error
+    }
     if (session !== epoch) return
   }
 }
 async function commitVersion(prompt, restoreIndex) {
   if (busy) return
+  draft = null
   const session = epoch,
     first = !p,
     restoring = restoreIndex !== undefined
@@ -747,8 +795,18 @@ async function commitVersion(prompt, restoreIndex) {
     if (!restoring) $('#prompt').value = prompt
     notice(e.message + (first ? '' : ' 已保留原版本。'), true)
     if (p) mobileChat(true)
+    if (e.trial) {
+      draft = e.trial
+      $('.hint').insertAdjacentHTML(
+        'beforeend',
+        '<button class="outline try-draft" data-a="trial">试用草稿</button>',
+      )
+    }
   } finally {
-    if (session === epoch) lock(false)
+    if (session === epoch) {
+      lock(false)
+      if (first && draft) await openDraft()
+    }
   }
 }
 function restore(index) {
@@ -810,8 +868,16 @@ document.addEventListener('click', (e) => {
   const a = b.dataset.a,
     val = b.dataset.val
   switch (a) {
+    case 'trial':
+      openDraft()
+      break
+    case 'backToPrompt':
+      modal.close()
+      $('#prompt').focus()
+      break
     case 'quick':
       modal.close()
+      draft = null
       $('#prompt').value = types[val].prompt
       $('#prompt').focus()
       notice('可以编辑示例，确认后点击「生成应用」。')
