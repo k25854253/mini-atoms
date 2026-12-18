@@ -44,27 +44,27 @@ function localStore(key, valid = () => true) {
 
 function validSteps(steps) {
   if (!Array.isArray(steps) || steps.length < 2 || steps.length > 10) return false
-  let acted = false
-  for (const step of steps) {
-    if (
-      !Array.isArray(step) ||
-      !step.every(
-        (x) => typeof x === 'string' && x.trim() && x.length <= 80 && !/[\u0000-\u001f]/.test(x),
-      )
-    )
-      return false
+  const actions = ['fill', 'click', 'key', 'toggle']
+  const assertions = ['number', 'text', 'changed', 'checked', 'absent', 'value']
+  if (!actions.includes(steps[0]?.[0]) || !assertions.includes(steps.at(-1)?.[0])) return false
+  return steps.every((step) => {
+    if (!Array.isArray(step)) return false
     const [op, target, value] = step
-    if (!['fill', 'click', 'key', 'number', 'text', 'changed'].includes(op)) return false
+    if (!actions.includes(op) && !assertions.includes(op)) return false
+    const hasValue = !['key', 'click', 'toggle', 'changed'].includes(op)
+    if (step.length !== (hasValue ? 3 : 2)) return false
+    for (const [i, x] of step.entries()) {
+      if (i === 2 && op === 'value' && x === '') continue
+      if (typeof x !== 'string' || !x.trim() || x.length > 80 || /[\u0000-\u001f]/.test(x))
+        return false
+    }
     if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(target)) return false
     if (op === 'key' && !/^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Enter|Space)$/.test(target))
       return false
-    const hasValue = ['fill', 'number', 'text'].includes(op)
-    if (step.length !== (hasValue ? 3 : 2)) return false
+    if (op === 'checked' && !['true', 'false'].includes(value)) return false
     if (op === 'number' && !/^[+-]?\d+(?:\.\d+)?$/.test(value)) return false
-    if (['fill', 'click', 'key'].includes(op)) acted = true
-    if (!acted) return false
-  }
-  return ['number', 'text', 'changed'].includes(steps.at(-1)[0])
+    return true
+  })
 }
 
 // Serialized into the opaque test frame. Actions and expectations are data,
@@ -72,23 +72,89 @@ function validSteps(steps) {
 // for one fresh load. It never goes to the model or project storage.
 async function exercise(steps, progress, restore = false, hasSave = () => false) {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 90))
+  const rowSelector = 'li, [role="listitem"], tr'
+  const nativeBox = 'input[type="checkbox"],input[type="radio"]'
+  const boxSelector = nativeBox + ',[role="checkbox"],[role="radio"],[role="switch"]'
+  const isAction = ([op]) => ['fill', 'click', 'key', 'toggle'].includes(op)
   function visible(el) {
     if (el.closest('[hidden], [inert]') || !el.getClientRects().length) return false
     return (
       !el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
     )
   }
-  function find(target) {
+  function find(target, box = false) {
     const matches = document.querySelectorAll('[data-check="' + target + '"], #' + target)
-    if (matches.length !== 1) return null
-    return visible(matches[0]) ? matches[0] : null
+    if (matches.length) return matches.length === 1 && visible(matches[0]) ? matches[0] : null
+    // A component might not forward its marker. Never guess between rows,
+    // or click an unrelated global setting such as "select all".
+    if (!box) return null
+    const rows = [...document.querySelectorAll(rowSelector)].filter(visible)
+    if (rows.length !== 1) return null
+    const boxes = [...rows[0].querySelectorAll(boxSelector)].filter(visible)
+    return boxes.length === 1 ? boxes[0] : null
+  }
+  function usable(el) {
+    const style = getComputedStyle(el)
+    const rect = el.getClientRects()[0]
+    if (
+      el.matches(':disabled,[aria-disabled="true"]') ||
+      style.pointerEvents === 'none' ||
+      style.opacity < 0.1 ||
+      rect.width < 6 ||
+      rect.height < 6
+    )
+      return false
+    if (!el.matches(boxSelector)) return true
+    // A synthetic click can reach an off-screen, clipped or covered input.
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    if (x < 0 || y < 0) return false
+    if (x >= 0 && x < innerWidth && y < innerHeight) {
+      const hit = document.elementFromPoint(x, y)
+      if (!el.contains(hit) && hit?.closest('label')?.control !== el) return false
+    }
+    if (!el.matches(nativeBox) || style.appearance !== 'none') return true
+    // Reject an unpainted checkbox that .click() could still toggle.
+    return (
+      style.borderWidth !== '0px' ||
+      style.outlineWidth !== '0px' ||
+      style.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
+      style.backgroundImage !== 'none' ||
+      style.boxShadow !== 'none' ||
+      ['::before', '::after'].some((p) => getComputedStyle(el, p).content !== 'none')
+    )
+  }
+  function customPaint(el) {
+    if (!el.matches(nativeBox) || getComputedStyle(el).appearance !== 'none') return
+    return [null, '::before', '::after']
+      .map((part) => {
+        const css = getComputedStyle(el, part)
+        return [
+          css.content,
+          css.background,
+          css.border,
+          css.boxShadow,
+          css.transform,
+          css.opacity,
+        ].join('|')
+      })
+      .join(';')
+  }
+  function checked(el) {
+    if (!el?.matches(boxSelector) || !usable(el)) return null
+    if (el.matches(nativeBox)) return el.indeterminate ? null : String(el.checked)
+    const state = el.getAttribute('aria-checked')
+    return state === 'true' || state === 'false' ? state : null
   }
   function read(el) {
     if (!el || el.matches('input,textarea,select')) return ''
     return (el.innerText || '').replace(/\s+/g, ' ').trim()
   }
   function matches(text, op, value) {
+    if (text == null) return false
+    if (op === 'checked' || op === 'value') return text === value
     if (op === 'text') return text.includes(value.trim())
+    if (op === 'absent') return !text.includes(value.trim())
     // Never pass 12 on 112, on a line containing several metrics, or on a blank.
     const normalized = text
       .normalize('NFKC')
@@ -101,19 +167,18 @@ async function exercise(steps, progress, restore = false, hasSave = () => false)
   // For submitted text a component may have consumed the marker without
   // forwarding it to the DOM. Resolve a unique semantic list, never the page.
   const listSelector = 'ul, ol, [role="list"], tbody'
-  const rowSelector = 'li, [role="listitem"], tr'
   function entryText(target) {
     let scope = find(target)
     // Respect a hidden or ambiguous explicit marker. A different list
     // must not satisfy its check.
     if (!scope && document.querySelectorAll('[data-check="' + target + '"], #' + target).length)
-      return ''
+      return null
     if (!scope || scope.matches('h1,h2,h3,h4,h5,h6,input,textarea,button,label')) {
       const lists = [...document.querySelectorAll(listSelector)].filter(visible)
-      if (lists.length !== 1) return ''
+      if (lists.length !== 1) return null
       scope = lists[0]
     }
-    if (scope.closest('[role="status"],[role="alert"],[aria-hidden="true"]')) return ''
+    if (scope.closest('[role="status"],[role="alert"],[aria-hidden="true"]')) return null
     const rows = scope.matches(rowSelector) ? [scope] : [...scope.querySelectorAll(rowSelector)]
     if (!rows.length && !scope.matches(listSelector) && !scope.querySelector(listSelector)) {
       // Also allow a marked custom list built from divs.
@@ -139,7 +204,7 @@ async function exercise(steps, progress, restore = false, hasSave = () => false)
     return text.join('\n')
   }
   const isEntry = ([op, target, value], index) =>
-    op === 'text' &&
+    (op === 'text' || op === 'absent') &&
     (/list|items|tasks|todos|entries|records|rows|notes/i.test(target) ||
       steps
         .slice(0, index)
@@ -148,56 +213,97 @@ async function exercise(steps, progress, restore = false, hasSave = () => false)
     steps
       .slice(0, index)
       .some(([action, name]) => action === 'click' || (action === 'key' && name === 'Enter'))
-  const initialEntries = new Map()
+  const entries = new Set()
   for (const [index, step] of steps.entries()) {
-    if (isEntry(step, index)) initialEntries.set(index, entryText(step[1]))
+    if (isEntry(step, index)) entries.add(index)
   }
-  const initial = new Map()
-  const last = new Map()
-  // A baseline may already be correct. Every expectation must match, and
-  // at least one result must become true during the interaction.
+  function sample(index) {
+    const [op, target] = steps[index]
+    const el = find(target, op === 'checked')
+    if (entries.has(index)) {
+      const text = entryText(target)
+      return !el && !text && op === 'text' ? null : text
+    }
+    if (!el) return null
+    if (op === 'checked') return checked(el)
+    if (op === 'value') return el.matches('input,textarea,select') ? el.value : null
+    return el.matches('input,textarea,select') ? null : read(el)
+  }
+  const before = new Map()
+  const stale = new Set()
+  // Reject both pre-existing rows and an echo rendered while typing. Capture
+  // this once at submission, not again when toggling or removing the row.
+  if (!restore) {
+    for (const i of entries) {
+      if (steps[i][0] === 'text' && matches(sample(i), 'text', steps[i][2])) stale.add(i)
+    }
+  }
+  const lastAction = steps.findLastIndex(isAction)
   let observedChange = false
-  for (const [op, target] of steps) {
-    if (['number', 'text', 'changed'].includes(op)) initial.set(target, read(find(target)))
-  }
-  // Only the final group of exact expectations describes the saved result.
-  // Never repeat a click or add a second record in the restored frame.
-  const lastAction = steps.findLastIndex(([op]) => ['click', 'fill', 'key'].includes(op))
   for (const [index, [op, target, value]] of steps.entries()) {
     if (restore && (index <= lastAction || op === 'changed')) continue
     progress(index)
-    const el = find(target)
-    if (op === 'click' || (op === 'key' && target === 'Enter')) {
-      // A live echo while typing is not an inserted entry.
-      for (const [i, before] of initialEntries)
-        if (i > index && !matches(before, 'text', steps[i][2]))
-          initialEntries.set(i, entryText(steps[i][1]))
+    if (isAction(steps[index])) {
+      // An earlier setup action cannot make an inert final action pass.
+      observedChange = false
+      for (let i = index + 1; i < steps.length && !isAction(steps[i]); i++) {
+        before.set(i, sample(i))
+      }
+      if (op === 'click' || (op === 'key' && target === 'Enter')) {
+        for (const i of entries) {
+          const [kind, , input] = steps[i]
+          if (i <= index || kind !== 'text') continue
+          const fill = steps.findIndex(([type, , v]) => type === 'fill' && v === input)
+          if (
+            fill >= index ||
+            steps.slice(fill + 1, index).some(([type]) => type === 'click' || type === 'key')
+          )
+            continue
+          if (matches(sample(i), 'text', input)) stale.add(i)
+        }
+      }
     }
     if (op === 'key') {
       const key = target === 'Space' ? ' ' : target
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { key, code: target, bubbles: true, cancelable: true }),
       )
-    } else if (op === 'fill' || op === 'click') {
+    } else if (op === 'fill' || op === 'click' || op === 'toggle') {
+      const box =
+        op === 'toggle' ||
+        (op === 'click' && steps.some(([kind, name]) => kind === 'checked' && name === target))
+      const el = find(target, box)
       if (!el) return 'missing'
-      if (
-        el.matches(':disabled,[aria-disabled="true"]') ||
-        getComputedStyle(el).pointerEvents === 'none'
-      )
-        return 'disabled'
-      if (op === 'click') {
+      if (!usable(el)) return 'disabled'
+      if (op !== 'fill') {
         if (
-          !el.matches(
-            'button, [role="button"], input[type="button"], input[type="checkbox"], input[type="radio"]',
-          )
+          box
+            ? checked(el) === null
+            : !el.matches('button, [role="button"], input[type="button"],' + boxSelector)
         )
           return 'input'
+        const original = box && checked(el)
+        const painted = box && customPaint(el)
         el.click()
+        if (box) {
+          await settle()
+          const updated = find(target, true)
+          // A filter can remove the row. Its disappearance must then be
+          // explicitly asserted. Otherwise require the same control to flip.
+          if (
+            updated &&
+            (checked(updated) === original || (painted && customPaint(updated) === painted))
+          )
+            return 'unchanged'
+          continue
+        }
       } else {
         if (
           !el.matches('input,textarea,select') ||
           el.readOnly ||
-          el.matches('input[type="file"],input[type="password"]')
+          el.matches(
+            'input[type="file"],input[type="password"],input[type="hidden"],' + boxSelector,
+          )
         )
           return 'input'
         // React tracks instance writes. Invoke the native setter before dispatch.
@@ -209,22 +315,19 @@ async function exercise(steps, progress, restore = false, hasSave = () => false)
         el.dispatchEvent(new Event('change', { bubbles: true }))
       }
     } else {
+      const prior = before.get(index)
+      if (stale.has(index)) return 'unchanged'
+      if (!restore && op === 'absent' && !matches(prior, 'text', value)) return 'unchanged'
       // Wait briefly for asynchronous results or newly mounted controls.
       for (let retry = 0; ; retry++) {
-        const result = find(target)
-        const entry = initialEntries.has(index)
-        const text = entry ? entryText(target) : read(result)
+        const text = sample(index)
         let reason
-        if (!result && !text) reason = 'missing'
-        else if (entry && !restore && matches(initialEntries.get(index), op, value))
-          reason = 'unchanged'
+        if (text == null) reason = 'missing'
         else if (op === 'changed') {
-          if (!text || text === (last.get(target) ?? initial.get(target))) reason = 'unchanged'
+          if (!text || text === prior) reason = 'unchanged'
         } else if (!matches(text, op, value)) reason = 'assert'
         if (!reason) {
-          const baseline = initialEntries.get(index) ?? last.get(target) ?? initial.get(target)
-          if (op === 'changed' || !matches(baseline, op, value)) observedChange = true
-          last.set(target, text)
+          if (op === 'changed' || !matches(prior, op, value)) observedChange = true
           break
         }
         if (retry >= 6) return reason
@@ -235,12 +338,19 @@ async function exercise(steps, progress, restore = false, hasSave = () => false)
     await settle()
   }
   if (!restore && !observedChange) return 'unchanged'
-  if (!restore && initialEntries.size && !hasSave()) return 'restore'
+  if (!restore && entries.size && !hasSave()) return 'restore'
 }
 
 // A disposable host gives each run its own channel and in-memory snapshot.
 // It has no path to the live project's storage, even on failure or abort.
-async function runChecks(html, steps, signal, seed = null, requireSave = false) {
+async function runChecks(
+  html,
+  steps,
+  signal,
+  seed = null,
+  requireSave = false,
+  autoRestore = true,
+) {
   if (!validSteps(steps) || signal?.aborted) return { ok: false, index: 0, reason: 'invalid' }
   const host = document.createElement('div')
   host.inert = true
@@ -251,16 +361,21 @@ async function runChecks(html, steps, signal, seed = null, requireSave = false) 
   const abort = () => closePreview(host)
   signal?.addEventListener('abort', abort, { once: true })
   try {
-    const saved = await stage(host, html, seed, null, null, false, steps)
+    const saved = await stage(host, html, seed, null, null, false, steps, false, autoRestore)
     if (signal?.aborted) return { ok: false, index: 0, reason: 'runtime' }
-    if (saved !== undefined) {
+    // A changed label has no known value to compare on a fresh load.
+    const finalAction = steps.findLastIndex(([op]) =>
+      ['click', 'key', 'fill', 'toggle'].includes(op),
+    )
+    const exact = steps.slice(finalAction + 1).some(([op]) => op !== 'changed')
+    if (requireSave && (saved == null || !exact))
+      return { ok: false, index: steps.length - 1, reason: 'restore' }
+    if (saved !== undefined && (autoRestore || requireSave)) {
       try {
         await stage(host, html, saved, null, null, false, steps, true)
       } catch (error) {
         return { ok: false, index: error.index ?? steps.length - 1, reason: 'restore' }
       }
-    } else if (requireSave) {
-      return { ok: false, index: steps.length - 1, reason: 'restore' }
     }
     return { ok: true }
   } catch (error) {
@@ -272,7 +387,7 @@ async function runChecks(html, steps, signal, seed = null, requireSave = false) 
   }
 }
 
-function previewBoot(token, raw, steps, restore, run) {
+function previewBoot(token, raw, steps, restore, autoRestore, run) {
   const channel = new MessageChannel()
   const send = channel.port1.postMessage.bind(channel.port1)
   parent.postMessage(token, '*', [channel.port2])
@@ -321,7 +436,7 @@ function previewBoot(token, raw, steps, restore, run) {
               steps,
               (index) => send({ type: 'step', index }),
               restore,
-              () => saved !== undefined,
+              () => !autoRestore || saved !== undefined,
             )
             if (reason) return send({ type: 'error', reason })
           } catch {
@@ -344,6 +459,7 @@ function stage(
   arrows = false,
   steps = null,
   restore = false,
+  autoRestore = true,
 ) {
   return new Promise((resolve, reject) => {
     const state = previewHosts.get(host) || {}
@@ -353,7 +469,7 @@ function stage(
     const raw = JSON.stringify(snapshot ?? null)
     const policy =
       "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; worker-src 'none'"
-    const args = JSON.stringify([token, raw, steps, restore]).replace(/</g, '\\u003c')
+    const args = JSON.stringify([token, raw, steps, restore, autoRestore]).replace(/</g, '\\u003c')
     const bootstrap =
       '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta http-equiv="Content-Security-Policy" content="' +
@@ -374,7 +490,10 @@ function stage(
     frame.className = 'pending'
     frame.style.cssText = 'position:absolute;inset:0;opacity:0;pointer-events:none'
     frame.inert = true
-    if (steps) frame.style.height = '100%'
+    if (steps) {
+      frame.style.width = '100%'
+      frame.style.height = '100%'
+    }
     let index = 0
     let port,
       pending,
