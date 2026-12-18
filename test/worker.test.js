@@ -521,7 +521,8 @@ test('non-list goals are matched by id, out-of-order plans and missing goals sta
   assert.deepEqual(result.cases[0].steps.at(-1), ['number', 'result', '2'])
   assert.equal(result.cases[1].steps.length, 0)
   assert.deepEqual(result.cases[2].steps.at(-1), ['value', 'x', ''])
-  assert.equal(result.cases[3].steps.length, 0)
+  assert.deepEqual(result.cases[3].steps, result.cases[0].steps)
+  assert.equal(result.cases[3].save, true)
 })
 test('invalid or fabricated cases and failures cannot reach the model', async () => {
   const { invoke, calls } = api()
@@ -606,4 +607,80 @@ test('manual, unparseable and excessive plans do not fabricate successes', async
   ).json()
   assert.equal(b.cases.length, 10)
   assert.match(b.cases.at(-1).title, /上限/)
+})
+test('when the model omits persistence reuse a nonzero numeric result, never a reset or empty state', async () => {
+  const prompt = '做一个计数器，可以加一、减一、归零，刷新后保留计数。'
+  const inc = [
+    ['click', 'inc'],
+    ['number', 'count', '1'],
+  ]
+  const plan = [
+    { id: 1, steps: inc },
+    {
+      id: 2,
+      steps: [
+        ['click', 'inc'],
+        ['click', 'dec'],
+        ['number', 'count', '0'],
+      ],
+    },
+    {
+      id: 3,
+      steps: [
+        ['click', 'inc'],
+        ['click', 'reset'],
+        ['number', 'count', '0'],
+      ],
+    },
+    { id: 4, steps: [] },
+  ]
+  const { invoke } = api([plan, answer])
+  const { cases } = await (await invoke({ ...suite, prompt })).json()
+  assert.equal(cases.length, 4)
+  assert.deepEqual(cases[2].steps, [...inc, ['click', 'reset'], ['number', 'count', '0']])
+  assert.deepEqual(cases[3], { title: '刷新后保留计数', steps: inc, save: true })
+})
+test('a compact independent retry can recover calculation, clear and reload cases', async () => {
+  const prompt = '做一个价格工具，计算商品半价，清空输入并把结果重置为零，刷新后保留计算结果。'
+  const half = [
+    ['fill', 'price', '12'],
+    ['click', 'compute'],
+    ['number', 'amount', '6'],
+  ]
+  const { invoke, calls } = api(['invalid plan', JSON.stringify(half), answer])
+  const { cases } = await (await invoke({ ...suite, prompt })).json()
+  assert.equal(calls.length, 3)
+  assert.equal(cases.length, 3)
+  assert.deepEqual(cases[0].steps, half)
+  assert.deepEqual(cases[1].steps, [
+    ...half,
+    ['click', 'clear'],
+    ['value', 'price', ''],
+    ['number', 'amount', '0'],
+  ])
+  assert.equal(cases[2].save, true)
+  assert.deepEqual(cases[2].steps, half)
+})
+test('ambiguous stored outputs are not guessed', async () => {
+  const plan = [
+    {
+      id: 1,
+      steps: [
+        ['click', 'add'],
+        ['number', 'sum', '5'],
+      ],
+    },
+    {
+      id: 2,
+      steps: [
+        ['click', 'show'],
+        ['number', 'tax', '1'],
+      ],
+    },
+  ]
+  const { invoke } = api([plan, answer])
+  const data = await (
+    await invoke({ ...suite, prompt: '金额合计，计算税金，刷新后保留结果' })
+  ).json()
+  assert.deepEqual(data.cases[2].steps, [])
 })

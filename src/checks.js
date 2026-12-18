@@ -187,9 +187,10 @@ const suiteInstructions = `You are the acceptance tester BEFORE code generation.
 Each starts in its own FRESH app with default state. 2-10 steps per case. Repeat needed setup. Use invented simple samples, never private data. Use consistent short English element names across cases and prior tests. Reuse prior markers. Do not copy irrelevant examples. Use [] steps for unsupported goals like visual styling, elapsed time, drag gestures. Do not invent a test for a different feature.
 Actions: ["fill","field","value"], ["click","button"], ["toggle","box"] for checkbox, ["key","ArrowLeft"].
 Expectations: ["number","total","7"] exact number, ["text","list","书"] visible text, ["absent","list","书"] disappears from a still mounted list after it was visible, ["checked","box","true"] after toggle, ["value","field",""] for cleared fields, ["changed","status"] only if exact result unpredictable. Start with action; finish with expectation. Verify behavior, not presence of labels. Assert a change from baseline. For reset/clear, change value and verify it before resetting. Test deletion by first adding, verifying item, clicking delete, asserting absent or a new numeric total. For filters test hiding a real item then showing it. Use simplified Chinese UI. Use simple correct arithmetic. Never assert a default value without changing it first.
-For persistence repeat an earlier flow, set save=true and end with ALL exact expected results; the runner automatically reloads and checks them. No reload step. To test saving completion include both item text and checked state. Never use changed for persistence.
+For persistence repeat an earlier flow, set save=true and end with ALL exact expected results; the runner automatically reloads and checks them. No reload step. E.g. for saving a number use {"id":3,"title":"刷新保留数值","steps":[["click","inc"],["number","count","1"]],"save":true}. To test saving completion include both item text and checked state. Never use changed for persistence.
 Examples of separate independent cases:
 [{"id":1,"title":"增加","steps":[["click","inc"],["number","count","1"]],"save":false},{"id":2,"title":"重置","steps":[["click","inc"],["number","count","1"],["click","reset"],["number","count","0"]],"save":false}]
+For calculations use exact arithmetic for the requested formula, e.g. for HALF price: [{"id":1,"title":"计算半价","steps":[["fill","price","24"],["click","calculate"],["number","result","12"]],"save":false},{"id":2,"title":"清空","steps":[["fill","price","24"],["click","calculate"],["number","result","12"],["click","clear"],["value","price",""],["number","result","0"]],"save":false}]. Adjust the arithmetic to the user's actual request. Do not use this example when unrelated.
 Text entry setup: [["fill","item","书"],["click","add"],["text","list","书"]]. To check a row append ["toggle","done"],["checked","done","true"]. To remove a row append ["click","remove"],["absent","list","书"]. Use these identifiers consistently if applicable.`
 
 function goalsOf(request) {
@@ -216,14 +217,92 @@ function goalsOf(request) {
 
 function readRows(raw) {
   if (typeof raw === 'string') {
+    const text = raw
+      .trim()
+      .replace(/^`{3}(?:json)?\s*|\s*`{3}$/gi, '')
+      .trim()
     try {
-      raw = JSON.parse(raw.replace(/^`{3}(?:json)?\s*|\s*`{3}$/gi, '').trim())
+      raw = JSON.parse(text)
     } catch {
-      return []
+      // Accept fenced JSON with surrounding prose. Never evaluate text.
+      try {
+        raw = JSON.parse(text.slice(text.indexOf('['), text.lastIndexOf(']') + 1))
+      } catch {
+        return []
+      }
     }
   }
-  if (!Array.isArray(raw)) raw = raw?.cases
-  return Array.isArray(raw) ? raw.slice(0, maxCases).filter((r) => r && typeof r === 'object') : []
+  if (!Array.isArray(raw)) raw = raw?.cases ?? (raw?.steps ? [raw] : [])
+  if (!Array.isArray(raw)) return []
+  const flat = parsePlan(raw)
+  if (flat) return [{ id: 1, steps: flat }]
+  return raw
+    .slice(0, maxCases)
+    .filter((r) => r && typeof r === 'object')
+    .map((r, i) => (Array.isArray(r) ? { id: i + 1, steps: r } : r))
+}
+
+// A model may treat "refresh" as an unsupported action. Reuse an exact
+// non-default observation only when the requested output is unambiguous.
+// The browser still has to obtain a real snapshot and start a second frame.
+function recoverNumericGoal(item, cases) {
+  const title = item.title
+  const clear = /清空|重置|归零|歸零|清零|\breset\b|\bclear\b/i.test(title)
+  const reload =
+    persists.test(title) &&
+    /计数|計數|数值|數值|结果|結果|总额|价格|总价|金额|总计|余额|应付|count|number|result|amount|total|price|balance/i.test(
+      title,
+    )
+  if (!clear && !reload) return
+  if (
+    /历史|记录|次数|列表|历史记录|全部|history|records|entries|list|colors?|主题|按钮|样式|进度/i.test(
+      title,
+    )
+  )
+    return
+  const possible = cases.filter((c) => {
+    const last = c.steps.at(-1)
+    return (
+      last?.[0] === 'number' &&
+      Number(last[2]) !== 0 &&
+      !/移除|删除|清空|重置|归零|减一|撤销|清零|clear|reset|remove/i.test(c.title)
+    )
+  })
+  if (!possible.length || new Set(possible.map((c) => c.steps.at(-1)[1])).size !== 1) return
+  const baseline = possible[0].steps
+  if (reload && !clear) {
+    if (
+      !item.steps.length ||
+      item.steps.at(-1)[0] === 'changed' ||
+      (item.steps.at(-1)[0] === 'number' && Number(item.steps.at(-1)[2]) === 0)
+    ) {
+      item.steps = baseline
+      item.save = true
+    }
+    return
+  }
+  if (!clear) return
+  const fields = [...new Set(baseline.filter(([op]) => op === 'fill').map((s) => s[1]))]
+  const zero = /归零|歸零|清零|(?:为|為|到|至)零|(?:为|為|到|至)0|reset to zero/i.test(title)
+  const empty = /清空输入|清空欄位|清空字段|清空輸入|clear (?:all )?inputs/i.test(title)
+  if (!zero && !empty) return
+  if (!zero && item.steps.some(([op, , expected]) => op === 'value' && expected === '')) return
+  const button = item.steps.findLast(([op]) => op === 'click')?.[1] || (empty ? 'clear' : 'reset')
+  if (baseline.some(([op, n]) => op === 'click' && n === button)) return
+  const assertions = []
+  if (empty) {
+    if (!fields.length) return
+    for (const field of fields) assertions.push(['value', field, ''])
+  }
+  if (zero) assertions.push(['number', baseline.at(-1)[1], '0'])
+  if (
+    item.steps.length &&
+    assertions.every((a) => item.steps.some((b) => JSON.stringify(b) === JSON.stringify(a))) &&
+    item.steps.slice(0, -1).some(([op]) => op === 'number')
+  )
+    return
+  const extended = [...baseline, ['click', button], ...assertions]
+  if (validChecks(extended)) item.steps = extended
 }
 
 function manual(title) {
@@ -273,7 +352,9 @@ function assemble(goals, rows, request, previous) {
         matches.length === 1 && goal.length <= 40 ? goal : safeTitle(r.title) ? r.title : goal
       const intent = matches.length === 1 ? goal : title
       let plan = tests[j]
-      const save = persists.test(intent) || (r.save === true && !filter.test(intent))
+      const save =
+        persists.test(intent) ||
+        (r.save === true && !goals.some((g) => persists.test(g)) && !filter.test(intent))
       const isFilter = filter.test(intent)
       if (
         /删除线|刪除線|美观|美觀|配色|渐变|漸層|排版|动画效果|动画流畅|布局|好看|动效|字体大小|深色主题|深色模式|dark mode|dark theme/i.test(
@@ -371,6 +452,7 @@ function assemble(goals, rows, request, previous) {
         result.push(item)
     }
   }
+  for (const c of result.slice(previous.length)) recoverNumericGoal(c, result)
   if (result.length > maxCases)
     return [...result.slice(0, maxCases - 1), manual('超过自动验证上限，请核对其余需求')]
   return result
@@ -392,11 +474,10 @@ export async function planCases(data, env, signal, previous = [], legacyPrompt) 
       messages: [
         {
           role: 'system',
-          content:
-            suiteInstructions +
-            (attempt
-              ? '\nUse shorter tests. Return only the JSON array, one object for each numbered goal.'
-              : ''),
+          content: attempt
+            ? instructions +
+              ' Use the main business action with exact expected result for the first goal. E.g. for addition [["fill","x","13"],["fill","y","4"],["click","calculate"],["number","result","17"]]. No prose.'
+            : suiteInstructions,
         },
         { role: 'user', content: input },
       ],
@@ -404,6 +485,10 @@ export async function planCases(data, env, signal, previous = [], legacyPrompt) 
       max_tokens: 1350,
     })
     const rows = readRows(response?.response)
+    if (attempt && !rows.length) {
+      const primary = parsePlan(response?.response)
+      if (primary) rows.push({ id: 1, steps: primary })
+    }
     const next = assemble(goals, rows, request, previous)
     if (
       !suite ||
@@ -413,7 +498,10 @@ export async function planCases(data, env, signal, previous = [], legacyPrompt) 
     if (
       rows.length &&
       (next.slice(previous.length).some((c) => c.steps.length) ||
-        rows.every((r) => r.steps?.length === 0))
+        (rows.every((r) => r.steps?.length === 0) &&
+          !/计算|计数|增加|添加|减一|加一|清空|删除|输入|calculate|add|subtract/i.test(
+            data.request,
+          )))
     )
       break
   }
@@ -432,7 +520,7 @@ export function suiteContract(cases) {
 MANDATORY UI contract; these are separate independent user flows starting from the default UI:
 ${flows.join('\n')}
 Include ALL these attributes on visible native DOM elements: ${markers.join(', ')}.
-Use the SAME target name in every flow. fill/value refers to a controlled input, textarea or select; click to a button; key to a keydown listener on window. number must be a dedicated visible span containing one computed number. text/changed means a visible result. Never attach a marker to a React component. Save and restore all edited data using window.saveState and window.loadState. Compute derived values from the restored state. Implement real general behavior, no hardcoded test outputs. Preserve the user's other requirements.`
+Use the SAME target name in every flow. Only show one copy of a computed result. For a clear action set the controlled text and numeric input strings to empty and reset any specified numeric result to zero. fill/value refers to a controlled input, textarea or select; click to a button; key to a keydown listener on window. number must be a dedicated visible span containing one computed number. text/changed means a visible result. Never attach a marker to a React component. Save and restore all edited data using window.saveState and window.loadState. Compute derived values from the restored state. Implement real general behavior, no hardcoded test outputs. Preserve the user's other requirements.`
   const setup = runnable.map((c) => entrySetup(c.steps)).find(Boolean)
   if (setup)
     message += `
