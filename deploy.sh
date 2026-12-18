@@ -18,7 +18,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 name="mini-atoms-$(node -p 'require("node:crypto").randomBytes(6).toString("hex")')"
 files=(.gitignore package.json package-lock.json wrangler.jsonc deploy.sh
        public/index.html public/ui.css public/atom.svg public/preview.js public/studio.js public/_headers
-       src/worker.js src/puzzle.js src/tiles.js test/tiles.test.js src/project.js src/compiler.js scripts/build.mjs test/worker.test.js test/preview.test.js scripts/smoke.mjs)
+       src/worker.js src/checks.js src/puzzle.js src/tiles.js test/tiles.test.js src/project.js src/compiler.js scripts/build.mjs test/worker.test.js test/preview.test.js scripts/smoke.mjs)
 files+=(README.md)
 mkdir -p "$tmp/source"/{public,src,test,scripts}
 for path in "${files[@]}"; do
