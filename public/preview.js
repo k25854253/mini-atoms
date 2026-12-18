@@ -28,7 +28,8 @@ function localStore(key, valid = () => true) {
     try {
       const next = JSON.stringify(value)
       if (localStorage.getItem(key) !== raw) {
-        blocked = store.error = '本机数据已在其他页面更改，已暂停保存。请先备份当前更改，再刷新页面。'
+        blocked = store.error =
+          '本机数据已在其他页面更改，已暂停保存。请先备份当前更改，再刷新页面。'
         return
       }
       localStorage.setItem(key, next)
@@ -69,16 +70,18 @@ function validSteps(steps) {
 // Serialized into the opaque test frame. Actions and expectations are data,
 // never JavaScript. A temporary snapshot may be sent to the local test host
 // for one fresh load. It never goes to the model or project storage.
-async function exercise(steps, progress, restore = false) {
+async function exercise(steps, progress, restore = false, hasSave = () => false) {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 90))
+  function visible(el) {
+    if (el.closest('[hidden], [inert]') || !el.getClientRects().length) return false
+    return (
+      !el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    )
+  }
   function find(target) {
     const matches = document.querySelectorAll('[data-check="' + target + '"], #' + target)
     if (matches.length !== 1) return null
-    const el = matches[0]
-    if (el.closest('[hidden], [inert]') || !el.getClientRects().length) return null
-    if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
-      return null
-    return el
+    return visible(matches[0]) ? matches[0] : null
   }
   function read(el) {
     if (!el || el.matches('input,textarea,select')) return ''
@@ -95,6 +98,60 @@ async function exercise(steps, progress, restore = false) {
     const parts = normalized.match(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[+-]?\.\d+/g)
     return parts?.length === 1 && Number(parts[0].replace(/,/g, '')) === Number(value)
   }
+  // For submitted text a component may have consumed the marker without
+  // forwarding it to the DOM. Resolve a unique semantic list, never the page.
+  const listSelector = 'ul, ol, [role="list"], tbody'
+  const rowSelector = 'li, [role="listitem"], tr'
+  function entryText(target) {
+    let scope = find(target)
+    // Respect a hidden or ambiguous explicit marker. A different list
+    // must not satisfy its check.
+    if (!scope && document.querySelectorAll('[data-check="' + target + '"], #' + target).length)
+      return ''
+    if (!scope || scope.matches('h1,h2,h3,h4,h5,h6,input,textarea,button,label')) {
+      const lists = [...document.querySelectorAll(listSelector)].filter(visible)
+      if (lists.length !== 1) return ''
+      scope = lists[0]
+    }
+    if (scope.closest('[role="status"],[role="alert"],[aria-hidden="true"]')) return ''
+    const rows = scope.matches(rowSelector) ? [scope] : [...scope.querySelectorAll(rowSelector)]
+    if (!rows.length && !scope.matches(listSelector) && !scope.querySelector(listSelector)) {
+      // Also allow a marked custom list built from divs.
+      rows.push(...scope.children)
+    }
+    const text = []
+    for (const row of rows) {
+      if (!visible(row)) continue
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
+      let value = ''
+      while (walker.nextNode()) {
+        const el = walker.currentNode.parentElement
+        if (
+          !el.closest(
+            'button,textarea,select,[role="status"],[role="alert"],[aria-hidden="true"]',
+          ) &&
+          visible(el)
+        )
+          value += walker.currentNode.nodeValue
+      }
+      text.push(value.replace(/\s+/g, ' ').trim())
+    }
+    return text.join('\n')
+  }
+  const isEntry = ([op, target, value], index) =>
+    op === 'text' &&
+    (/list|items|tasks|todos|entries|records|rows|notes/i.test(target) ||
+      steps
+        .slice(0, index)
+        .some(([op, name]) => op === 'click' && /^(add|append|create|insert|save)/i.test(name))) &&
+    steps.slice(0, index).some(([action, , input]) => action === 'fill' && input === value) &&
+    steps
+      .slice(0, index)
+      .some(([action, name]) => action === 'click' || (action === 'key' && name === 'Enter'))
+  const initialEntries = new Map()
+  for (const [index, step] of steps.entries()) {
+    if (isEntry(step, index)) initialEntries.set(index, entryText(step[1]))
+  }
   const initial = new Map()
   const last = new Map()
   // A baseline may already be correct. Every expectation must match, and
@@ -110,6 +167,12 @@ async function exercise(steps, progress, restore = false) {
     if (restore && (index <= lastAction || op === 'changed')) continue
     progress(index)
     const el = find(target)
+    if (op === 'click' || (op === 'key' && target === 'Enter')) {
+      // A live echo while typing is not an inserted entry.
+      for (const [i, before] of initialEntries)
+        if (i > index && !matches(before, 'text', steps[i][2]))
+          initialEntries.set(i, entryText(steps[i][1]))
+    }
     if (op === 'key') {
       const key = target === 'Space' ? ' ' : target
       document.body.dispatchEvent(
@@ -149,14 +212,17 @@ async function exercise(steps, progress, restore = false) {
       // Wait briefly for asynchronous results or newly mounted controls.
       for (let retry = 0; ; retry++) {
         const result = find(target)
-        const text = read(result)
+        const entry = initialEntries.has(index)
+        const text = entry ? entryText(target) : read(result)
         let reason
-        if (!result) reason = 'missing'
+        if (!result && !text) reason = 'missing'
+        else if (entry && !restore && matches(initialEntries.get(index), op, value))
+          reason = 'unchanged'
         else if (op === 'changed') {
           if (!text || text === (last.get(target) ?? initial.get(target))) reason = 'unchanged'
         } else if (!matches(text, op, value)) reason = 'assert'
         if (!reason) {
-          const baseline = last.get(target) ?? initial.get(target)
+          const baseline = initialEntries.get(index) ?? last.get(target) ?? initial.get(target)
           if (op === 'changed' || !matches(baseline, op, value)) observedChange = true
           last.set(target, text)
           break
@@ -169,6 +235,7 @@ async function exercise(steps, progress, restore = false) {
     await settle()
   }
   if (!restore && !observedChange) return 'unchanged'
+  if (!restore && initialEntries.size && !hasSave()) return 'restore'
 }
 
 // A disposable host gives each run its own channel and in-memory snapshot.
@@ -244,12 +311,18 @@ function previewBoot(token, raw, steps, restore, run) {
     () =>
       setTimeout(async () => {
         const body = document.body
-        const content = body && (body.innerText.trim() || body.querySelector('input,button,canvas,svg'))
+        const content =
+          body && (body.innerText.trim() || body.querySelector('input,button,canvas,svg'))
         if (!content) return fail()
         if (steps) {
           try {
             testing = true
-            const reason = await run(steps, (index) => send({ type: 'step', index }), restore)
+            const reason = await run(
+              steps,
+              (index) => send({ type: 'step', index }),
+              restore,
+              () => saved !== undefined,
+            )
             if (reason) return send({ type: 'error', reason })
           } catch {
             return fail()
@@ -262,7 +335,16 @@ function previewBoot(token, raw, steps, restore, run) {
   )
 }
 
-function stage(host, html, snapshot, onSave, onSaveError, arrows = false, steps = null, restore = false) {
+function stage(
+  host,
+  html,
+  snapshot,
+  onSave,
+  onSaveError,
+  arrows = false,
+  steps = null,
+  restore = false,
+) {
   return new Promise((resolve, reject) => {
     const state = previewHosts.get(host) || {}
     previewHosts.set(host, state)
@@ -352,7 +434,11 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false, steps 
         data.index < steps.length
       ) {
         index = data.index
-      } else if (data.type === 'save' && typeof data.data === 'string' && data.data.length <= 400000) {
+      } else if (
+        data.type === 'save' &&
+        typeof data.data === 'string' &&
+        data.data.length <= 400000
+      ) {
         if (committed) persist(data.data)
         else if (snapshot == null) pending = data.data // Never replace prior records during startup.
       } else if (data.type === 'saveError') {
@@ -361,7 +447,9 @@ function stage(host, html, snapshot, onSave, onSaveError, arrows = false, steps 
         state.cancel?.('原应用有未保存的数据，请检查后重试。')
         onSaveError?.(warning)
       } else if (data.type === 'error') {
-        const reason = ['missing', 'input', 'disabled', 'assert', 'unchanged'].includes(data.reason)
+        const reason = ['missing', 'input', 'disabled', 'assert', 'unchanged', 'restore'].includes(
+          data.reason,
+        )
           ? data.reason
           : 'runtime'
         cancel('应用启动时发生错误或未显示内容，请重试。', reason)
