@@ -29,6 +29,7 @@ const reasons = new Set([
   'disabled',
   'assert',
   'unchanged',
+  'restore',
   'runtime',
   'timeout',
   'invalid',
@@ -129,8 +130,11 @@ export function contract(checks, failure) {
     ...new Set(steps.filter(([op]) => op !== 'key').map(([, name]) => 'data-check="' + name + '"')),
   ]
   let message = `
-MANDATORY UI contract. A tester will perform these operations in order: ${JSON.stringify(steps)}. Include these exact attributes on separate native HTML elements: ${markers.join(', ')}. Each name must match a single visible control or result. Use a container for a list result, not each repeated item. E.g. ["fill","first"] means <input data-check="first" .../>; click means <button data-check="name" onClick={...}>; key means handle that keyboard key on window. A number target must be an individual visible <span data-check="name">{number}</span> with just the computed value, never the entire card. A text or changed target is a visible element containing the updated output. Never place data-check on a React component such as Panel, use the actual DOM element rendered inside it. Do not add a test harness or hardcode results. Keep the original requested functionality.`
+MANDATORY UI contract. A tester will perform these operations in order: ${JSON.stringify(steps)}. Include these exact attributes on separate native HTML elements: ${markers.join(', ')}. Each name must match a single visible control or result. Use a container for a list result, not each repeated item. E.g. ["fill","first"] means <input data-check="first" .../>; click means <button data-check="name" onClick={...}>; key means handle that keyboard key on window. A number target must be an individual visible <span data-check="name">{number}</span> with just the computed value, never the entire card. A text or changed target is a visible element containing the updated output. Never place data-check on a React component such as Panel, use the actual DOM element rendered inside it. Do not add a test harness or hardcode results. Keep the original requested functionality. Save records on every change using window.saveState. Derive totals and results directly from the restored data on every render, never in separate state. A fresh reload must display the same result.`
   if (failure) {
+    if (failure.reason === 'restore') {
+      message += '\nThe result was correct after the action but wrong after reloading the saved snapshot. Initialize state with window.loadState. Derive summaries directly from that state on render. Preserve saveState, saved keys and the original schema.'
+    }
     if (failure.reason === 'unchanged') {
       message += '\nThe result was already present before the action. Show the actual transition, computing from user input on submit. Never fake a change or alter the requested defaults.'
     }
