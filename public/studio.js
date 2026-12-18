@@ -615,6 +615,7 @@ function issueText(result) {
     input: '控件类型或输入值不匹配',
     assert: '结果不符合预期',
     unchanged: '操作后结果未按预期改变',
+    restore: '重新载入测试记录后结果不一致',
     runtime: '试运行出错',
     compile: '项目编译失败',
     timeout: '验证超时',
@@ -642,6 +643,7 @@ async function checkedCandidate(prompt, previous, session) {
     seed = { board: [2, 2, ...Array(boardSize ** 2 - 2).fill(0)], score: 0 }
   }
   let repaired
+  let requireSave = false
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController()
     request = controller
@@ -650,7 +652,7 @@ async function checkedCandidate(prompt, previous, session) {
     try {
       const html = await MiniProject.preview(candidate.files)
       if (session !== epoch) return
-      outcome = await runChecks(html, steps, controller.signal, seed)
+      outcome = await runChecks(html, steps, controller.signal, seed, requireSave)
     } catch {
       outcome = { ok: false, index: 0, reason: 'compile' }
     } finally {
@@ -658,6 +660,7 @@ async function checkedCandidate(prompt, previous, session) {
     }
     if (session !== epoch) return
     if (outcome.ok) return { ...candidate, checks: steps, boardSize, repaired }
+    requireSave = outcome.reason === 'restore'
     const reason = issueText(outcome)
     if (attempt === 1)
       throw new Error(
