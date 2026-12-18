@@ -337,11 +337,12 @@ test('invalid steps and unbounded error details cannot trigger inference', async
 
 test('an unsupported plan explicitly returns no check and cannot inject code', async () => {
   for (const plan of ['[]', 'not json', '[["eval","badCommand"],["changed","list"]]']) {
-    const { invoke, calls } = api([plan, answer])
+    const { invoke, calls } = api([plan, plan, answer])
     const response = await (await invoke({ verify: true })).json()
     assert.equal(response.checks, null)
     assert.ok(isProject(response.files))
-    assert.doesNotMatch(JSON.stringify(calls[1]), /badCommand/)
+    assert.equal(calls.length, 3)
+    assert.doesNotMatch(JSON.stringify(calls.slice(1)), /badCommand/)
   }
 })
 
@@ -369,4 +370,22 @@ test('verified number puzzles exercise the visible score from a separate fixture
   assert.equal(result.boardSize, 4)
   assert.match(result.files['src/Panel.jsx'], /data-check="score"/)
   assert.equal(calls.length, 1)
+})
+
+test('an unusable first plan gets one simpler independent attempt before coding', async () => {
+  const { invoke, calls } = api([
+    '[]',
+    '[["fill","amount",5],["click","add"],["number","total",5]]',
+    answer,
+  ])
+  const result = await (await invoke({ verify: true, prompt: '记录时长并求和' })).json()
+  assert.deepEqual(result.checks, [
+    ['fill', 'amount', '5'],
+    ['click', 'add'],
+    ['number', 'total', '5'],
+  ])
+  assert.equal(calls.length, 3)
+  assert.match(calls[2].messages[0].content, /data-check="total"/)
+  assert.notEqual(calls[0].messages[0].content, calls[1].messages[0].content)
+  assert.equal(calls[0].messages[1].content, calls[1].messages[1].content)
 })
