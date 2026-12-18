@@ -68,7 +68,8 @@ export function createProject(code, id = crypto.randomUUID()) {
     ...scaffold,
     'src/main.jsx': scaffold['src/main.jsx'].replace('__APP_ID__', id),
   }
-  for (const path of sources) {
+  const paths = Object.hasOwn(code, 'src/engine.js') ? [...sources, 'src/engine.js'] : sources
+  for (const path of paths) {
     const text = code?.[path]
     if (typeof text !== 'string' || !text.trim() || text.length > 32000)
       throw new Error('Invalid source file: ' + path)

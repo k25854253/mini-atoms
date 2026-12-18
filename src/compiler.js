@@ -30,11 +30,13 @@ function compile(files, path) {
 
 export async function preview(files) {
   assertProject(files)
-  const modules = ['Panel', 'App', 'main'].map((name) => {
-    const code = compile(files, 'src/' + name + '.jsx')
-    return `define('./${name}.jsx', function(exports, require) {\n${code}\n});`
+  const paths = ['Panel.jsx', 'App.jsx', 'main.jsx']
+  if (files['src/engine.js']) paths.unshift('engine.js')
+  const modules = paths.map((file) => {
+    const code = compile(files, 'src/' + file)
+    return `define('./${file}', function(exports, require) {\n${code}\n});`
   })
-  // Only these three application modules and the built-in dependencies exist.
+  // Only the selected modules and bundled dependencies exist.
   const runtime = `${REACT_SOURCE}
 ;(function () {
   const exportsByPath = new Map([
@@ -48,7 +50,7 @@ export async function preview(files) {
     const exports = {};
     factory(exports, require);
     exportsByPath.set(path, exports);
-    exportsByPath.set(path.slice(0, -4), exports);
+    exportsByPath.set(path.slice(0, path.lastIndexOf('.')), exports);
   }
   ${modules.join('\n')}
 })();`

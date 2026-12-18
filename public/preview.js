@@ -45,6 +45,10 @@ function previewBoot(token, raw) {
   const channel = new MessageChannel()
   const send = channel.port1.postMessage.bind(channel.port1)
   parent.postMessage(token, '*', [channel.port2])
+  channel.port1.onmessage = ({ data }) => {
+    if (data?.type === 'move' && /^Arrow(Up|Down|Left|Right)$/.test(data.key))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: data.key, cancelable: true }))
+  }
   document.currentScript.remove()
   let ready = false
   const hasSnapshot = raw != null && raw !== 'null'
@@ -82,7 +86,7 @@ function previewBoot(token, raw) {
   )
 }
 
-function stage(host, html, snapshot, onSave, onSaveError) {
+function stage(host, html, snapshot, onSave, onSaveError, arrows = false) {
   return new Promise((resolve, reject) => {
     const state = previewHosts.get(host) || {}
     previewHosts.set(host, state)
@@ -116,7 +120,30 @@ function stage(host, html, snapshot, onSave, onSaveError) {
       committed = false,
       disposed = false
 
+    // Route arrows through the private port only when the playable frame
+    // is visible. Events from a focused iframe do not bubble to its parent.
+    function forward(event) {
+      if (
+        !committed ||
+        disposed ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        !/^Arrow(Up|Down|Left|Right)$/.test(event.key) ||
+        document.querySelector('dialog[open]') ||
+        document.activeElement?.closest('textarea, input, select, [contenteditable]') ||
+        host.closest('.viewing-code') ||
+        !frame.getClientRects().length ||
+        getComputedStyle(frame).visibility !== 'visible'
+      )
+        return
+      event.preventDefault()
+      port.postMessage({ type: 'move', key: event.key })
+    }
     function dispose() {
+      window.removeEventListener('keydown', forward)
       disposed = true
       clearTimeout(timer)
       window.removeEventListener('message', connect)
@@ -152,6 +179,7 @@ function stage(host, html, snapshot, onSave, onSaveError) {
         state.dispose?.()
         state.dispose = dispose
         committed = true
+        if (arrows) window.addEventListener('keydown', forward)
         frame.inert = false
         frame.className = ''
         frame.removeAttribute('style')
