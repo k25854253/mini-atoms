@@ -96,6 +96,9 @@ async function exercise(steps, progress) {
   }
   const initial = new Map()
   const last = new Map()
+  // A baseline may already be correct. Every expectation must match, and
+  // at least one result must become true during the interaction.
+  let observedChange = false
   for (const [op, target] of steps) {
     if (['number', 'text', 'changed'].includes(op)) initial.set(target, read(find(target)))
   }
@@ -145,10 +148,11 @@ async function exercise(steps, progress) {
         let reason
         if (!result) reason = 'missing'
         else if (op === 'changed') {
-          if (!text || text === initial.get(target)) reason = 'unchanged'
+          if (!text || text === (last.get(target) ?? initial.get(target))) reason = 'unchanged'
         } else if (!matches(text, op, value)) reason = 'assert'
-        else if (matches(last.get(target) ?? initial.get(target), op, value)) reason = 'unchanged'
         if (!reason) {
+          const baseline = last.get(target) ?? initial.get(target)
+          if (op === 'changed' || !matches(baseline, op, value)) observedChange = true
           last.set(target, text)
           break
         }
@@ -159,6 +163,7 @@ async function exercise(steps, progress) {
     }
     await settle()
   }
+  if (!observedChange) return 'unchanged'
 }
 
 // A disposable host gives each run its own channel and in-memory snapshot.
